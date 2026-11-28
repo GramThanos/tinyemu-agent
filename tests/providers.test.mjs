@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 
 import { callIndex, errorMessage, listOpenAIModels, mergeDetails, OpenAICompatProvider, openAIUsage } from '../js/providers/openai.js';
-import { baseURLOf, Connections, listModels, modelSettingsShape, modelTuning, offeredModels, PROVIDER_TYPES, providerShape, typeOf } from '../js/providerStore.js';
+import { addModel, applyListing, baseURLOf, canAddModels, Connections, listModels, removeModel, modelSettingsShape, modelTuning, offeredModels, PROVIDER_TYPES, providerShape, typeOf } from '../js/providerStore.js';
 import { ClaudeProvider } from '../js/providers/claude.js';
 import { WebLLMProvider } from '../js/providers/webllm.js';
 
@@ -198,6 +198,31 @@ await test("a model's own settings: kept in range, over the listing, through lis
     assert.deepEqual(modelTuning(providerShape({ type: 'groq', models: [{ id: 'x', contextWindow: 8000 }] }), 'x'),
         { contextWindow: 8000, maxOutput: null, temperature: null, windowSet: false, tokenField: 'max_tokens' });
     assert.deepEqual(offeredModels([p]).map((m) => [m.label, m.contextWindow]), [['Mine', 64000]]);
+});
+
+await test('a model the listing lacks: added by id, offered, kept through a listing and a reload, removed', () => {
+    const p = providerShape({ type: 'openai', apiKey: 'k', models: [{ id: 'a' }], enabled: ['a'] });
+    assert.equal(addModel(p, '  '), "enter the model's id");
+    assert.equal(addModel(p, 'two words'), 'a model id has no spaces');
+    assert.equal(addModel(p, ' ft:mine '), null);
+    assert.equal(addModel(p, 'ft:mine'), null);   // twice is once
+    assert.deepEqual(p.models.map((m) => [m.id, !!m.added]), [['a', false], ['ft:mine', true]]);
+    assert.deepEqual(p.enabled, ['a', 'ft:mine']);
+    assert.deepEqual(offeredModels([p]).map((m) => m.model), ['a', 'ft:mine']);
+    const back = providerShape(JSON.parse(JSON.stringify(p)));
+    assert.equal(back.models[1].added, true);
+    applyListing(back, [{ id: 'b', label: 'b', contextWindow: null }]);
+    assert.deepEqual(back.models.map((m) => m.id), ['b', 'ft:mine']);
+    assert.deepEqual(back.enabled, ['ft:mine']);
+    applyListing(back, [{ id: 'ft:mine', label: 'Mine', contextWindow: 9000 }]);   // now listed: the listing's own
+    assert.deepEqual(back.models, [{ id: 'ft:mine', label: 'Mine', contextWindow: 9000 }]);
+    assert.equal(removeModel(back, 'ft:mine'), false);   // a listed one stays
+    addModel(p, 'x');
+    assert.equal(removeModel(p, 'x'), true);
+    assert.ok(!p.models.some((m) => m.id === 'x') && !p.enabled.includes('x'));
+    const w = providerShape({ type: 'webllm' });
+    assert.equal(canAddModels(w), false);
+    assert.equal(addModel(w, 'x'), 'this provider offers only its own models');
 });
 
 await test("the settings reach the requests: response size under each API's name, temperature, the window", async () => {

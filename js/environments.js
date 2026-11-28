@@ -184,6 +184,7 @@ export class Environment {
             skills: host.skills,
             env: () => Object.fromEntries(this.project.envVars || []),
             delegate: host.delegate,
+            debate: host.debate || null,
             ask: host.ask,
             isEnabled: host.isToolEnabled,
             bashTimeoutMs: host.bashTimeoutMs,
@@ -192,6 +193,8 @@ export class Environment {
             extraTools: host.extraTools || (() => []),
             // Each agent's to-do list, kept by the page (TodoWrite, TodoRead).
             todos: host.todos || null,
+            // Each agent's scratchpad, kept by the page (js/context.js).
+            notes: host.notes || null,
             files,
         };
         if (this.kind === 'bashjs') {
@@ -542,7 +545,7 @@ export class Environment {
  *   mgr (a VMManager), snapshots (SnapshotStore), fingerprint(opts),
  *   vmOptions(spec, volumes), distroLabel(name), settings(), skills (SkillLibrary),
  *   skillsVolumes (the library's VolumeHost), skillsVersion(), sync(env),
- *   delegate, ask, isToolEnabled, bashTimeoutMs, bashKeepLines?, extraTools?, writeGuestEnv?, noteBoot?,
+ *   delegate, debate?, ask, isToolEnabled, bashTimeoutMs, bashKeepLines?, extraTools?, writeGuestEnv?, noteBoot?,
  *   isOpen(chatId) (the chat on screen)
  */
 export class EnvironmentPool {

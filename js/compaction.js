@@ -65,18 +65,59 @@ export function renderTranscript(entries, maxChars) {
     return [head, `[… ${omitted} earlier entries omitted to fit …]`, ...tail].join('\n\n');
 }
 
+/* The user's first request, carried word for word through compactions (the
+ * "keep the first request" strategy), between these marks so the next one finds it. */
+export const FIRST_OPEN = '[The user\'s first request, word for word:]';
+export const FIRST_CLOSE = '[End of the first request.]';
+export const FIRST_MAX = 8000;   // characters of it carried
+
+/** The first request, from a transcript: the first user entry, or what an earlier
+ * compaction carried of it. null when there is none. */
+export function firstRequest(entries) {
+    const first = entries.find((e) => e.role === 'user');
+    if (!first) return null;
+    const text = String(first.text ?? '');
+    const at = text.indexOf(FIRST_OPEN);
+    if (at >= 0) {
+        const end = text.indexOf(FIRST_CLOSE, at);
+        return text.slice(at + FIRST_OPEN.length, end < 0 ? undefined : end).trim() || null;
+    }
+    // An earlier summary without it: the request is no longer there word for word.
+    if (text.startsWith('[Context compacted') || text.startsWith('[Context trimmed')) return null;
+    const t = text.trim();
+    return t ? (t.length > FIRST_MAX ? `${t.slice(0, FIRST_MAX)} […]` : t) : null;
+}
+
 /**
  * The message that replaces the history. `task`, for a sub-agent, is the task it
  * was given, kept word for word: a summary may blur exactly what was asked.
+ * `first` is the user's first request, kept the same way when the settings say so;
+ * `carry` is what the page keeps for the agent (its scratchpad, its to-do list);
+ * `kept` is how many of the latest turns follow as they were.
  */
-export function compactedMessage(summary, midTurn, task = null) {
+export function compactedMessage(summary, midTurn, task = null, { first = null, carry = null, kept = 0 } = {}) {
     return '[Context compacted: the conversation so far was summarized to save space, and this summary '
-        + 'replaces it. Files and changes in the VM are untouched; read them again if you need the details.]\n\n'
+        + `replaces ${kept ? 'all but its latest exchanges' : 'it'}. Files and changes in the VM are untouched; read them `
+        + 'again if you need the details.]\n\n'
         + `${summary.trim()}\n\n`
         + (task ? `[Your task, exactly as it was given to you:]\n${task}\n\n` : '')
-        + (midTurn
-            ? '[You were in the middle of this work: continue it from where the summary says it stopped.]'
-            : '[The user\'s next message follows.]');
+        + (first && !task ? `${FIRST_OPEN}\n${first}\n${FIRST_CLOSE}\n\n` : '')
+        + (carry ? `${carry.trim()}\n\n` : '')
+        + (kept
+            ? `[The latest ${kept === 1 ? 'exchange follows' : `${kept} exchanges follow`} as ${kept === 1 ? 'it was' : 'they were'}.]`
+            : midTurn
+                ? '[You were in the middle of this work: continue it from where the summary says it stopped.]'
+                : '[The user\'s next message follows.]');
+}
+
+/** The note before what is left after old turns were dropped (trimming). */
+export function trimmedNote(dropped, { task = null, first = null, carry = null } = {}) {
+    return `[Context trimmed: ${dropped} earlier exchange${dropped === 1 ? ' was' : 's were'} dropped to save space. `
+        + 'Files and changes in the VM are untouched; read them again if you need the details.]\n\n'
+        + (task ? `[Your task, exactly as it was given to you:]\n${task}\n\n` : '')
+        + (first && !task ? `${FIRST_OPEN}\n${first}\n${FIRST_CLOSE}\n\n` : '')
+        + (carry ? `${carry.trim()}\n\n` : '')
+        + '[The conversation carries on from here.]';
 }
 
 /** Whether an error means the request no longer fits the model's context. */

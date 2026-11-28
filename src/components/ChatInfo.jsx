@@ -188,7 +188,8 @@ export default function ChatInfo() {
 
     const rows = [];
     if (sub) {
-        rows.push(['Kind', `sub-agent (${c.subName || 'sub-agent'}) of “${chatById(c.parent)?.title || 'a deleted chat'}”`]);
+        rows.push(['Kind', `${c.debate ? `debater ${c.debate.index + 1}` : 'sub-agent'} (${c.subName || 'sub-agent'}) of “${chatById(c.parent)?.title || 'a deleted chat'}”`]);
+        if (c.debate && c.task) rows.push(['Role', c.task]);
         rows.push(['State', s?.running ? 'working' : c.status || 'interrupted']);
     } else {
         rows.push(['State', s?.running ? `working, for ${seconds(Date.now() - (c.turn?.started || Date.now()))}` : 'idle']);

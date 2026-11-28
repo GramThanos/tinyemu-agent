@@ -11,7 +11,8 @@ import { LIMITS, setNumberSetting, setSettings, settings } from '../../app/setti
 export function NumberSetting({ k, size, step = 1 }) {
     const [, min, max] = LIMITS[k];
     const [text, setText] = useState(String(settings[k]));
-    useEffect(() => setText(String(settings[k])), [k]);
+    // Also when the value changes elsewhere (a preset in Context Engineering).
+    useEffect(() => setText(String(settings[k])), [k, settings[k]]);
     return (
         <input type="number" min={min} max={max} step={step} size={size} value={text}
             onChange={(e) => setText(e.target.value)}

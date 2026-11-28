@@ -2,26 +2,28 @@
 /*
  * agents.js — each chat's agent and its turns: making the agent from the chat's
  * model and environment, sending, messages sent during a turn, the agent's
- * questions (ask_user), sub-agents in read-only chats, and resuming the work a
- * reload cut off.
+ * questions (ask_user), sub-agents and debaters in read-only chats, and resuming
+ * the work a reload cut off.
  */
 
 'use strict';
 
-import { Agent, createDelegate } from '../../js/Agent.js';
+import { Agent, createDelegate, createSlots } from '../../js/Agent.js';
 import { newChat, titleFrom } from '../../js/chats.js';
+import { createDebate, debaterPrompt } from '../../js/debate.js';
 import { recordSubAgent } from '../../js/figures.js';
-import { DELEGATE_TOOL, ToolError, resolveToolName } from '../../js/tools.js';
+import { DEBATE_TOOL, DELEGATE_TOOL, ToolError, resolveToolName } from '../../js/tools.js';
 import { emit } from './store.js';
 import { chatById, mainChatOf, S, stampText, anyRunning } from './state.js';
 import { contextOptions, keepAwake, settings } from './settings.js';
 import { connections, pickLabel, pickOf, sameModel } from './models.js';
-import { chatTools, currentSystem, envOf, projectOf, rt, skills, subSystem } from './world.js';
-import { modeById, subPolicy } from './modes.js';
+import { chatTools, currentSystem, debaterSystem, envOf, projectOf, refreshMemory, rt, skills, subSystem } from './world.js';
+import { debaterPolicy, modeById, subPolicy } from './modes.js';
 import { DEFAULT_MODE } from '../../js/modes.js';
+import { KEEP_RESULTS_OF } from '../../js/context.js';
 import {
     addChatNote, addChatProblem, addMessage, dropWelcome, hideWaiting, inSession, logTopic, recordChat,
-    saveChatSoon, sessionOf, setStat, subChatOf, touch, uiHooks,
+    debatersOf, saveChatSoon, sessionOf, setStat, subChatOf, touch, uiHooks,
 } from './sessions.js';
 import { addUsage, countTool, ensureChatShape, logExchange } from './stats.js';
 import { choose, openSettings } from './dialogs.js';
@@ -36,19 +38,12 @@ export function changed() {
     emit('ui');
 }
 
-/* Sub-agents get their caller's tools less ask_user (Delegate only if the
- * sub-agent mode turns it on), the same settings, and a read-only chat of their
- * own (subView). Their usage, tool calls and compactions also count in the chat
- * the user started (mainChatOf), however deep they delegated. */
-export const delegate = createDelegate({
-    tools: null,   // always the caller's (ctx.tools)
-    system: (ctx) => subSystem(chatOfCtx(ctx) || S.chat),
-    context: contextOptions,
-    maxSteps: () => settings.subMaxSteps,
-    maxConcurrent: () => settings.subMaxConcurrent,
-    emptyRetries: () => settings.emptyRetries,
-    networkRetries: () => settings.networkRetries,
-    toolOutputMax: () => settings.toolOutputMax,
+/* Sub-agents and debates share the places Settings → Tools allow (a debate takes one). */
+const subSlots = createSlots(() => settings.subMaxConcurrent);
+
+/* What sub-agents and debaters count in the chat the user started (mainChatOf),
+ * however deep they delegated: usage, tool calls, compactions, exchanges. */
+const subCounts = {
     log: (entry, ctx) => logExchange(mainOfCtx(ctx), entry),
     on: {
         usage: (u, kind, ctx) => addUsage(mainOfCtx(ctx), 'sub', u, kind),
@@ -60,9 +55,47 @@ export const delegate = createDelegate({
         },
         toolEnd: (call, result, stats, ctx) => countTool(mainOfCtx(ctx), call.name, stats.ms, result.isError),
     },
+};
+const subSettings = {
+    context: contextOptions,
+    maxSteps: () => settings.subMaxSteps,
+    running: subSlots,
+    emptyRetries: () => settings.emptyRetries,
+    networkRetries: () => settings.networkRetries,
+    toolOutputMax: () => settings.toolOutputMax,
+};
+
+/* Sub-agents get their caller's tools less ask_user and debate (Delegate only if
+ * the sub-agent mode turns it on), the same settings, and a read-only chat of
+ * their own (subView). */
+export const delegate = createDelegate({
+    tools: null,   // always the caller's (ctx.tools)
+    system: (ctx) => subSystem(chatOfCtx(ctx) || S.chat),
+    ...subSettings,
+    ...subCounts,
     view: (info) => subView(info),
     // Sub-agents work in the sub-agent mode, with its choice of tools.
     toolsFor: (tools) => tools.withPolicy(subPolicy()),
+});
+
+/* A debate's agents (js/debate.js) work in the debater mode, each in a read-only
+ * chat of its own (debaterView). The debate's state goes on the chat that started
+ * it (c.debates, by call), so a reload can carry it on. */
+export const debate = createDebate({
+    system: (ctx) => debaterSystem(chatOfCtx(ctx) || S.chat),
+    maxRounds: () => settings.debateMaxRounds,
+    ...subSettings,
+    ...subCounts,
+    view: (info) => debaterView(info),
+    toolsFor: (tools) => tools.withPolicy(debaterPolicy()),
+    save(state, ctx) {
+        const c = chatOfCtx(ctx);
+        if (!c || !ctx.callId) return;
+        c.debates ||= {};
+        if (state) c.debates[ctx.callId] = state;
+        else delete c.debates[ctx.callId];
+        saveChatSoon(c, 0);
+    },
 });
 
 /* Each agent's to-do list (TodoWrite, TodoRead), kept on its chat's record: a
@@ -73,6 +106,19 @@ export const todos = {
         const c = chatOfCtx(ctx);
         if (!c) throw new Error('this agent has no chat to keep a list in');
         c.todos = list;
+        saveChatSoon(c);
+        if (c === S.chat || mainChatOf(c) === S.chat) emit('ui');
+    },
+};
+
+/* Each agent's scratchpad (the scratchpad tool, Settings → Context Engineering), kept
+ * on its chat's record like the to-do list, and carried through its compactions. */
+export const notes = {
+    get: (ctx) => chatOfCtx(ctx)?.scratchpad || '',
+    set(ctx, text) {
+        const c = chatOfCtx(ctx);
+        if (!c) throw new Error('this agent has no chat to keep a scratchpad in');
+        c.scratchpad = text;
         saveChatSoon(c);
         if (c === S.chat || mainChatOf(c) === S.chat) emit('ui');
     },
@@ -322,6 +368,8 @@ export async function startTurn(s, shown, expanded = null) {
         // Skills can be imported or edited meanwhile, so look again before each turn.
         await skills.refresh().catch(() => {});
         await rt(projectOf(s.chat)).links.sync().catch(() => {});
+        // The project's memory file goes into the system prompt as it is now.
+        await refreshMemory(projectOf(s.chat));
         return s.agent.send(expanded ?? await expandText(s, shown), signal);
     });
 }
@@ -377,6 +425,29 @@ export async function compactNow() {
     }
 }
 
+/* Context engineering's edits that need no model (Settings → Context Engineering):
+ * clear old tool results, or drop old exchanges, in the open chat, now. */
+export function editContextNow(method) {
+    const s = sessionOf(S.chat);
+    if (!s.agent || s.running || s.chat.kind === 'sub') return;
+    let done = null;
+    try {
+        done = method === 'trim'
+            ? s.agent.trim({ keep: settings.trimKeepTurns, reason: 'manual' })
+            : s.agent.clearToolResults({ keep: settings.clearKeep, minChars: settings.clearMinChars, exclude: KEEP_RESULTS_OF, reason: 'manual' });
+    } catch (e) {
+        inSession(s, () => addMessage('problem', `Could not change the context: ${e.message}`));
+        return;
+    }
+    if (!done) {
+        inSession(s, () => addMessage('note', method === 'trim'
+            ? 'There are no earlier exchanges to drop, or this model connection cannot drop them.'
+            : 'No old tool result is big enough to clear, or this model connection cannot clear them.'));
+    }
+    changed();
+    saveChatSoon(s.chat, 0);
+}
+
 /* ---- ask_user: the agent's questions, in place of the message box ------------ */
 
 /* The call waits until the user answers or dismisses the questions, or the call
@@ -419,18 +490,19 @@ export function askUser(questions, ctx) {
 
 /* ---- sub-agents: each in a read-only chat ------------------------------------ */
 
-/* createDelegate's view: a chat for the sub-agent, after its parent's, that shows
- * its conversation as it happens (and keeps it, for a reload to resume). */
-function subView(info) {
+/* A read-only chat for a sub-agent or a debater, after its parent's (and the
+ * parent's other sub-agents'), that shows its conversation as it happens and keeps
+ * it, for a reload to resume. `extra` goes on a new chat's record; `task` is the
+ * first message, if any; `finished` the note once it is done. */
+function subChat(info, { extra = {}, task = null, finished }) {
     const parent = chatById(info.parent?.chatId);
     let c = info.resume?.chatId ? chatById(info.resume.chatId) : null;
     if (!c) {
         c = ensureChatShape(newChat());
         Object.assign(c, {
             kind: 'sub', parent: parent?.id ?? null, callId: info.callId, title: info.description || info.name, titled: true,
-            task: info.prompt, subName: info.name, shell: info.shell, model: parent?.model ?? null,
+            task: info.prompt, subName: info.name, shell: info.shell, model: parent?.model ?? null, ...extra,
         });
-        // After its parent and the parent's other sub-agents.
         const at = parent ? S.chats.lastIndexOf(S.chats.filter((x) => x === parent || x.parent === parent.id).at(-1)) + 1 : S.chats.length;
         S.chats.splice(at, 0, c);
     }
@@ -440,16 +512,18 @@ function subView(info) {
     s.label = ps?.label || '';
     if (!info.resume) {
         s.drawn = true;   // a new chat: nothing saved to draw
-        inSession(s, () => {
-            const at = Date.now();
-            setStat(addMessage('user', info.prompt), stampText(at), `The main agent's task for ${info.name}, ${new Date(at).toLocaleString()}`);
-            recordChat({ k: 'user', text: info.prompt, at });
-        });
+        if (task) {
+            inSession(s, () => {
+                const at = Date.now();
+                setStat(addMessage('user', task), stampText(at), `The main agent's task for ${info.name}, ${new Date(at).toLocaleString()}`);
+                recordChat({ k: 'user', text: task, at });
+            });
+        }
     }
-    // Its Stop stops the main agent's Delegate call, which stops it.
+    // Its Stop stops the main agent's call (delegate or debate), which stops it.
     s.running = { turn: false, sub: true, abort: () => ps?.agent?.cancelTool(info.callId) };
     const hooks = uiHooks(s);
-    if (ps) emit(logTopic(ps.chat));   // its Delegate card links to it now
+    if (ps) emit(logTopic(ps.chat));   // the call's card links to it now
     changed();
     saveChatSoon(c, 0);
     const started = Date.now();
@@ -457,7 +531,17 @@ function subView(info) {
         hooks,
         meta: { chatId: c.id },
         log: (e) => logExchange(c, e),
+        state: { chatId: c.id },
         attach(agent) { s.agent = agent; if (c === S.chat) emit('ui'); },
+        // A debater's turn starts: the message it gets shows as the main agent's.
+        turn(text) {
+            inSession(s, () => {
+                const at = Date.now();
+                setStat(addMessage('user', text), stampText(at), `The debate's message to ${info.name}, ${new Date(at).toLocaleString()}`);
+                recordChat({ k: 'user', text, at });
+            });
+            s.scrollToEnd = true;
+        },
         done(status, text) {
             s.running = null;
             c.status = status;
@@ -467,7 +551,7 @@ function subView(info) {
             c.stats.workMs += Date.now() - started;
             inSession(s, () => {
                 hideWaiting();
-                if (status === 'done') addChatNote('note', 'Finished: its last message went to the main agent as its report.');
+                if (status === 'done') addChatNote('note', finished);
                 else if (status === 'stopped') addChatNote('note', 'Stopped before it finished; the main agent was told.');
                 else addChatNote('problem', `Failed: ${text}`);
             });
@@ -484,6 +568,18 @@ function subView(info) {
     };
 }
 
+/* createDelegate's view: the sub-agent's chat, which starts with its task. */
+const subView = (info) => subChat(info, {
+    task: info.prompt,
+    finished: 'Finished: its last message went to the main agent as its report.',
+});
+
+/* createDebate's view: a debater's chat; each turn's message comes from turn(). */
+const debaterView = (info) => subChat(info, {
+    extra: { title: `${info.description}: ${info.name}`, task: info.role, debate: { index: info.index } },
+    finished: 'The debate ended: its last statement went to the main agent with the others\'.',
+});
+
 /* ---- resuming work a reload cut off -------------------------------------------- */
 
 /* A chat whose turn was running when the page went (c.turn), and the sub-agents
@@ -494,7 +590,7 @@ function subView(info) {
  * agent goes on. On no, the same calls are answered "interrupted" and the chat
  * waits for the user. */
 const MAIN_RESUME_NOTE = '[The page was reloaded in the middle of your turn. Tool calls that were running did not '
-    + 'finish (their results say so), except sub-agents, which carried on and reported. Continue where you left off.]';
+    + 'finish (their results say so), except sub-agents and debates, which carried on and reported. Continue where you left off.]';
 
 export async function offerResume() {
     if (S.resumeAsked) return;
@@ -551,8 +647,15 @@ function abandonTurn(c) {
     const s = sessionOf(c);
     s.agent?.closePending();
     c.turn = null;
+    c.debates = {};   // their calls are answered "interrupted"
     saveChatSoon(c, 0);
 }
+
+/* A debate the reload cut off, and its debaters' chats. */
+const cutDebate = (c, call) => {
+    const state = c.debates?.[call.id];
+    return state ? { state, chats: debatersOf(c.id, call.id) } : null;
+};
 
 /* Start the resumed turn. @returns {Promise<string[]|null>} the ids of the
  * sub-agent chats that will carry on, or null if the chat can't be resumed
@@ -564,27 +667,54 @@ async function resumeChat(c) {
     if (!s.agent || s.running) return null;
     const pending = s.agent.provider.pendingCalls?.() ?? [];
     if (!pending.length && !c.history) return null;
+    const canFork = !!s.agent.provider.fork;
     const subs = pending
         .filter((call) => s.agent.tools.resolve(call.name) === DELEGATE_TOOL)
         .map((call) => subChatOf(c.id, call.id))
-        .filter((x) => x?.history && s.agent.provider.fork);
+        .filter((x) => x?.history && canFork);
+    // A debate carries on with all its debaters (those that hadn't spoken start then).
+    const debaters = canFork ? pending
+        .filter((call) => s.agent.tools.resolve(call.name) === DEBATE_TOOL)
+        .flatMap((call) => cutDebate(c, call)?.chats ?? []) : [];
     inSession(s, () => addChatNote('note', '↻ Resuming the turn the reload cut off.'));
     runTurn(s, (signal) => s.agent.resumePending(signal, (call, ctx) => resumeCall(c, call, ctx), MAIN_RESUME_NOTE));
-    return subs.map((x) => x.id);
+    return [...subs, ...debaters].map((x) => x.id);
 }
 
-/* A call the reload cut off: a sub-agent carries on; anything else is "interrupted". */
-function resumeCall(c, call, ctx) {
-    if (resolveToolName(call.name) !== DELEGATE_TOOL) return null;
-    const sub = subChatOf(c.id, call.id);
+/* A provider for a sub-agent or debater's saved conversation, from the chat's own; null if it can't take it. */
+function forkWith(c, history, system) {
     const root = S.sessions.get(c.id)?.agent?.provider;
-    if (!sub?.history || !root?.fork) return null;
-    let provider;
+    if (!history || !root?.fork) return null;
     try {
-        provider = root.fork({ system: subSystem(c), tools: [] });
+        const provider = root.fork({ system, tools: [] });
         provider.kind = root.kind;
-        provider.importHistory(sub.history);
+        provider.importHistory(history);
+        return provider;
     } catch {
+        return null;
+    }
+}
+
+/* A call the reload cut off: a sub-agent or a debate carries on; anything else is "interrupted". */
+function resumeCall(c, call, ctx) {
+    const name = resolveToolName(call.name);
+    if (name === DEBATE_TOOL) {
+        const cut = cutDebate(c, call);
+        if (!cut) return null;
+        // Each debater from its chat's conversation, in speaking order; one that
+        // never spoke (or whose conversation another kind of model wrote) starts afresh.
+        const base = debaterSystem(c);
+        const providers = cut.state.agents.map((a, i) => {
+            const chat = a.view?.chatId ? chatById(a.view.chatId) : null;
+            return chat ? forkWith(c, chat.history, debaterPrompt(base, cut.state.agents, i)) : null;
+        });
+        return debate.resume(call.input, ctx, { state: cut.state, providers });
+    }
+    if (name !== DELEGATE_TOOL) return null;
+    const sub = subChatOf(c.id, call.id);
+    if (!sub?.history) return null;
+    const provider = forkWith(c, sub.history, subSystem(c));
+    if (!provider) {
         markSubsInterrupted([sub]);
         return null;
     }

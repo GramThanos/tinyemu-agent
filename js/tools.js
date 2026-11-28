@@ -2,8 +2,10 @@
 /*
  * tools.js — the tools the model can call: read, edit, write, glob, grep, bash,
  * `skill` while the user has imported skills (see skills.js), delegate (a
- * sub-agent, see Agent.js), ask_user (the page's question form) and the to-do
- * list (todo_write, todo_read).
+ * sub-agent, see Agent.js), debate (agents taking turns, see debate.js; its
+ * agents get end_debate as a tool of their own view), ask_user (the page's
+ * question form) and the to-do list (todo_write, todo_read) and the scratchpad
+ * (see context.js).
  *
  * Every name is snake_case. A call's name that matches none is put in snake_case
  * (`TodoWrite` → todo_write), then compared without case or separators (`BASH`,
@@ -189,6 +191,61 @@ export const DELEGATE_DEF = {
     },
 };
 
+export const DEBATE_TOOL = 'debate';
+/** How many agents a debate has, at least and at most. */
+export const DEBATE_MIN_AGENTS = 2;
+export const DEBATE_MAX_AGENTS = 6;
+
+/* Offered when createTools() gets a `debate` runner (see debate.js). */
+export const DEBATE_DEF = {
+    name: DEBATE_TOOL,
+    description: 'Runs a debate: two or more agents (the same model, the same tools, in the same VM, each in its own shell) '
+        + 'take turns, round robin, on one topic, until all of them agree to end it or the rounds run out. In its turn an agent '
+        + 'works with its tools (reading, running, changing files under /workspace) and ends with a statement; the others see '
+        + 'only its statements and which files it changed, never its tool calls. It returns the verdicts '
+        + 'and each agent\'s last statement. Use it when a second opinion is worth the cost: say, one agent fixes or '
+        + 'defends and another reviews, putting the one that acts first. The agents see only the topic, not this '
+        + 'conversation, so put everything they need in it: the goal, the paths and facts, and what counts as done.',
+    input_schema: {
+        type: 'object',
+        properties: {
+            description: { type: 'string', description: 'A short (3-5 word) label for the debate, shown to the user.' },
+            topic: { type: 'string', description: 'What the agents are to settle or do, with everything they need: they see only this.' },
+            agents: {
+                type: 'array',
+                description: `The agents, in speaking order (${DEBATE_MIN_AGENTS} to ${DEBATE_MAX_AGENTS}).`,
+                items: {
+                    type: 'object',
+                    properties: {
+                        name: { type: 'string', description: 'A short, unique name: Fixer, Reviewer.' },
+                        role: { type: 'string', description: 'Its position and job in the debate, and how it should work.' },
+                    },
+                    required: ['name', 'role'],
+                },
+            },
+            max_rounds: { type: 'integer', description: 'Rounds at most (a round: every agent speaks once). Settings set the limit.' },
+        },
+        required: ['description', 'topic', 'agents'],
+    },
+};
+
+export const END_DEBATE_TOOL = 'end_debate';
+
+/* A debate's agents' own tool (debate.js): their vote to end it. */
+export const END_DEBATE_DEF = {
+    name: END_DEBATE_TOOL,
+    description: 'Says that you agree the debate is settled, with your verdict. The debate ends once every agent has agreed and '
+        + 'nobody changed a file after: if another agent changes one, you are asked again in your next turn, and a turn in which '
+        + 'you don\'t call this withdraws your agreement. Call it at most once a turn, then end your turn with a short statement.',
+    input_schema: {
+        type: 'object',
+        properties: {
+            verdict: { type: 'string', description: 'What was settled, in a few sentences: the outcome, and anything left open.' },
+        },
+        required: ['verdict'],
+    },
+};
+
 export const ASK_TOOL = 'ask_user';
 
 /* Offered when createTools() gets an `ask` function (the page's question form).
@@ -342,8 +399,44 @@ export function formatTodos(list) {
     return `To-do list (${done} of ${list.length} done):\n${list.map((x, i) => `${i + 1}. ${mark[x.status]} ${x.content}`).join('\n')}`;
 }
 
+export const SCRATCHPAD_TOOL = 'scratchpad';
+export const SCRATCHPAD_MAX = 20000;   // characters a scratchpad holds
+
+/* Offered when createTools() gets `notes` ({ get(ctx), set(ctx, text) }): a note
+ * kept by the page for the agent that calls (each sub-agent has its own), outside
+ * the conversation, so it survives compactions (js/context.js carries it). */
+export const SCRATCHPAD_DEF = {
+    name: SCRATCHPAD_TOOL,
+    description: 'Your scratchpad for this task: notes kept outside the conversation, which survive when the conversation is summarized or trimmed to save space (they are shown to you again then). Write down what you must not lose: the plan, decisions and their reasons, findings, paths, what is left to do. "read" returns it; "write" replaces it with text; "append" adds text as new lines. Keep it short and current.',
+    input_schema: {
+        type: 'object',
+        properties: {
+            action: { type: 'string', enum: ['read', 'write', 'append'], description: 'read, write (replace) or append.' },
+            text: { type: 'string', description: 'For write and append: the text.' },
+        },
+        required: ['action'],
+    },
+};
+
+/**
+ * The scratchpad tool's work: { text, changed } from an input and the text it held.
+ * @throws {ToolError} what is wrong with the input
+ */
+export function scratchpadUpdate(input, old = '') {
+    const action = input?.action;
+    const text = typeof input?.text === 'string' ? input.text : '';
+    if (action === 'read') return { text: old || '', changed: false };
+    if (action !== 'write' && action !== 'append') throw new ToolError('"action" must be read, write or append.');
+    if (action === 'append' && !text.trim()) throw new ToolError('Give the "text" to append.');
+    const next = action === 'write' ? text : (old ? `${old.replace(/\n*$/, '')}\n${text}` : text);
+    if (next.length > SCRATCHPAD_MAX) {
+        throw new ToolError(`The scratchpad would hold ${next.length} characters; keep it under ${SCRATCHPAD_MAX}. Rewrite it shorter (action "write").`);
+    }
+    return { text: next, changed: true };
+}
+
 /** Every tool name the page can offer, for settings. */
-export const ALL_TOOL_NAMES = [...TOOL_DEFS.map((d) => d.name), SKILL_TOOL, DELEGATE_TOOL, ASK_TOOL, TODO_WRITE, TODO_READ];
+export const ALL_TOOL_NAMES = [...TOOL_DEFS.map((d) => d.name), SKILL_TOOL, DELEGATE_TOOL, DEBATE_TOOL, ASK_TOOL, TODO_WRITE, TODO_READ, SCRATCHPAD_TOOL];
 
 /**
  * A name in snake_case: TodoWrite → todo_write, askUser → ask_user, Ask-User →
@@ -557,8 +650,9 @@ const TODO_TOOLS = new Set([TODO_WRITE, TODO_READ]);
  * askQuestions) and resolves to the user's reply (see formatAnswers).
  *
  * `delegate(input, ctx)` adds the Delegate tool; it runs a sub-agent and resolves
- * to its report (see createDelegate in Agent.js). `isEnabled(name)` hides tools
- * the user turned off: they leave the list and refuse to run.
+ * to its report (see createDelegate in Agent.js). `debate(input, ctx)` adds the
+ * debate tool the same way (see createDebate in debate.js). `isEnabled(name)` hides
+ * tools the user turned off: they leave the list and refuse to run.
  *
  * `files`, if given, serves Read, Edit and Write of paths on the page's JS volumes
  * (the workspace and the skills) from the page, with no guest round trip and no
@@ -577,16 +671,19 @@ const TODO_TOOLS = new Set([TODO_WRITE, TODO_READ]);
  * Bash call and set in every shell after its own exports (see withUserEnv).
  *
  * `todos` ({ get(ctx), set(ctx, list) }) adds TodoWrite and TodoRead: the caller's
- * to-do list, kept by the page per agent (ctx.meta says whose).
+ * to-do list, kept by the page per agent (ctx.meta says whose). `notes` ({ get(ctx),
+ * set(ctx, text) }) adds the scratchpad tool the same way.
  *
  * A view's `withPolicy(fn)` decides per tool for that view: fn(name) true (on),
- * false (off) or undefined (as `isEnabled` says). A chat's mode uses it.
+ * false (off) or undefined (as `isEnabled` says). A chat's mode uses it. A view's
+ * `withOwn([{ def, run(input, ctx) }])` adds tools of that view only, whatever the
+ * policy says: a debate's agents get end_debate that way.
  * @param {{exec:Function}|Promise<{exec:Function}>} bridgeOrPromise
  */
 export function createTools(bridgeOrPromise, {
-    cwd = DEFAULT_CWD, readyTimeoutMs = READY_TIMEOUT_MS, skills = null, delegate = null, ask = null, isEnabled = () => true,
+    cwd = DEFAULT_CWD, readyTimeoutMs = READY_TIMEOUT_MS, skills = null, delegate = null, debate = null, ask = null, isEnabled = () => true,
     sync = null, files = null, bashTimeoutMs = () => BASH_DEFAULT_MS, bashKeepLines = () => 0, env = () => ({}), jsBash = () => null,
-    extraTools = () => [], todos = null,
+    extraTools = () => [], todos = null, notes = null,
 } = {}) {
     /* Tools from outside (MCP servers): [{ name, def, run(input, ctx), check?(input), via? }],
      * read at each use. They need no VM and aren't ordered per file. */
@@ -632,7 +729,8 @@ export function createTools(bridgeOrPromise, {
         // Only the skills the user has left on (a SkillLibrary has enabled()).
         const skill = skills && skillToolDef(skills.enabled ? skills.enabled() : skills.list());
         const base = TOOL_DEFS.map((d) => (d.name === BASH_TOOL ? (jsShell() ? bashJsDef : bashDef)(defaultTimeout()) : d));
-        return [...base, skill, delegate && DELEGATE_DEF, ask && ASK_DEF, todos && TODO_WRITE_DEF, todos && TODO_READ_DEF,
+        return [...base, skill, delegate && DELEGATE_DEF, debate && DEBATE_DEF, ask && ASK_DEF, todos && TODO_WRITE_DEF, todos && TODO_READ_DEF,
+            notes && SCRATCHPAD_DEF,
             ...extras().map((x) => x.def)].filter(Boolean);
     };
     let bridge = null;
@@ -847,6 +945,8 @@ exit 0`,
                 if (run_in_background) throw new ToolError('run_in_background needs the VM; bash.js runs a command to its end.');
                 const timeoutMs = Math.min(Math.max(1000, timeout ?? defaultTimeout()), BASH_MAX_MS);
                 const r = await js.run({ command, shell: sh.name, cwd: sh.cwd, env: userEnv(), timeoutMs, signal, onOutput });
+                // What it changed (bash.js can tell; the VM can't): for a debate's agents.
+                if (out) { out.wrote = r.wrote ?? null; out.written = Array.isArray(r.written) ? r.written : null; }
                 const moved = !!r.cwd && r.cwd !== sh.cwd;
                 if (moved) sh.cwd = r.cwd;
                 const kept = lastLines(r.out || '', keepLines());
@@ -952,7 +1052,7 @@ echo "$! $J"`,
         // (a sub-agent); a Bash call adds the guest's health (GuestBridge.parseHealth).
         const served = FILE_TOOLS.has(name) && route(abs(input.path, sh));
         const inPage = served || name === SKILL_TOOL || (name === BASH_TOOL && jsShell() && !input.run_in_background);
-        if (ctx.out) ctx.out.via = name === ASK_TOOL ? 'user' : name === DELEGATE_TOOL ? 'model' : inPage || TODO_TOOLS.has(name) ? 'page' : 'vm';
+        if (ctx.out) ctx.out.via = name === ASK_TOOL ? 'user' : name === DELEGATE_TOOL || name === DEBATE_TOOL ? 'model' : inPage || TODO_TOOLS.has(name) || name === SCRATCHPAD_TOOL ? 'page' : 'vm';
         return runChecked(name, input, ctx, sh, served);
     }
 
@@ -968,10 +1068,16 @@ echo "$! $J"`,
                 return { content: formatTodos(list), isError: false };
             }
             if (name === TODO_READ) return { content: formatTodos(await todos.get(ctx)), isError: false };
-            if (name === SKILL_TOOL || name === DELEGATE_TOOL) {
-                // Neither needs the VM: a sub-agent's own calls wait for it.
+            if (name === SCRATCHPAD_TOOL) {
+                const r = scratchpadUpdate(input, await notes.get(ctx));
+                if (r.changed) await notes.set(ctx, r.text);
+                return { content: input.action === 'read' ? (r.text || 'The scratchpad is empty.') : `Saved: the scratchpad holds ${r.text.length} characters.`, isError: false };
+            }
+            if (name === SKILL_TOOL || name === DELEGATE_TOOL || name === DEBATE_TOOL) {
+                // None needs the VM: a sub-agent's own calls wait for it.
                 try {
-                    const content = name === SKILL_TOOL ? await skills.load(input.name) : await delegate(input, ctx);
+                    const content = name === SKILL_TOOL ? await skills.load(input.name)
+                        : name === DELEGATE_TOOL ? await delegate(input, ctx) : await debate(input, ctx);
                     return { content, isError: false };
                 } catch (e) {
                     throw new ToolError(e.message);
@@ -994,17 +1100,36 @@ echo "$! $J"`,
         }
     }
 
+    /* A tool of a view's own (withOwn): validated like the others, run in the page. */
+    async function runOwn(o, input, ctx) {
+        const problem = validateInput(o.def.input_schema, input);
+        if (problem) return { content: `Invalid input: ${problem}.`, isError: true };
+        if (ctx.out) ctx.out.via = 'page';
+        try {
+            const r = await o.run(input, ctx);
+            return typeof r === 'string' ? { content: r, isError: false } : { content: String(r?.content ?? ''), isError: !!r?.isError };
+        } catch (e) {
+            return { content: e instanceof ToolError ? e.message : `Tool failed: ${e.message}`, isError: true };
+        }
+    }
+
     /* The tools as one agent sees them: its default shell, the tools it may never use
-     * (exclude), and its policy (on, off, or as isEnabled says). */
-    const view = (shellName, exclude, policy = null) => {
+     * (exclude), its policy (on, off, or as isEnabled says), and tools of its own. */
+    const view = (shellName, exclude, policy = null, own = []) => {
         const allowed = (name) => {
             if (exclude.includes(name)) return false;
             const p = policy?.(name);
             return typeof p === 'boolean' ? p : !!isEnabled(name);
         };
+        const mine = () => own.filter((o) => !exclude.includes(o.def.name));
+        const ownOf = (name) => mine().find((o) => o.def.name === name) || null;
+        const names = () => [...allNames(), ...own.map((o) => o.def.name)];
         return {
         /** Read afresh for each turn: skills and settings change the list. */
-        get defs() { return allDefs().filter((d) => allowed(d.name)); },
+        get defs() {
+            const ownNames = new Set(own.map((o) => o.def.name));
+            return [...allDefs().filter((d) => !ownNames.has(d.name) && allowed(d.name)), ...mine().map((o) => o.def)];
+        },
         get cwd() { return shellOf(shellName).cwd; },
         get shell() { return shellName; },
 
@@ -1014,28 +1139,36 @@ echo "$! $J"`,
          * @returns {Promise<{content:string, isError:boolean}>}
          */
         run(name, input, ctx = {}) {
-            name = resolveToolName(name, allNames());
+            name = resolveToolName(name, names());
             if (exclude.includes(name)) return Promise.resolve({ content: `The ${name} tool is not available here.`, isError: true });
+            const o = ownOf(name);
+            if (o) return runOwn(o, input, ctx);
             return runTool(name, input, ctx, shellOf(shellName), allowed);
         },
 
         /** The tool a call means: as written, else in snake_case, else loosely (TodoWrite → todo_write). */
-        resolve(name) { return resolveToolName(name, allNames()); },
+        resolve(name) { return resolveToolName(name, names()); },
 
         /**
          * The same tools, sharing the shells and file ordering, minus `exclude`:
          * what a sub-agent gets (less ask_user, which only the user can answer).
          */
-        without(...more) { return view(shellName, [...exclude, ...more], policy); },
+        without(...more) { return view(shellName, [...exclude, ...more], policy, own); },
 
         /** The same tools with `name` as the default shell, made from this one's if new. */
         forShell(name) {
             shellOf(name, shellOf(shellName));
-            return view(name, exclude, policy);
+            return view(name, exclude, policy, own);
         },
 
         /** The same tools with another policy: fn(name) true, false or undefined (isEnabled). */
-        withPolicy(fn) { return view(shellName, exclude, fn); },
+        withPolicy(fn) { return view(shellName, exclude, fn, own); },
+
+        /** The same tools and these of its own ([{ def, run(input, ctx) }]), which no policy turns off. */
+        withOwn(list) {
+            const added = new Set(list.map((o) => o.def.name));
+            return view(shellName, exclude, policy, [...own.filter((o) => !added.has(o.def.name)), ...list]);
+        },
 
         /** Every shell so far, for display. */
         shells() { return [...shells.values()].map((s) => ({ name: s.name, cwd: s.cwd })); },

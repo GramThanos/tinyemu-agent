@@ -3,16 +3,21 @@
  * modes.js — the agent's modes: each a system prompt and a choice of tools.
  *
  * A chat works in one mode (c.mode), picked next to its message box; sub-agents
- * work in the sub-agent one. Three are built in and can be edited (and reset):
+ * work in the sub-agent one, a debate's agents in the debater one. Four are built
+ * in and can be edited (and reset):
  *   build      does the work: reads, changes and runs things (the default);
- *   plan       looks and plans, changes nothing: edit, write and delegate are off;
+ *   plan       looks and plans, changes nothing: edit, write, delegate and debate are off;
  *   sub-agent  what delegate's sub-agents get; hidden from the picker, and
- *              delegate and ask_user off (ask_user the page never gives them).
+ *              delegate and ask_user off (ask_user and debate the page never gives them);
+ *   debater    what a debate's agents get (js/debate.js); hidden, delegate and
+ *              ask_user off (ask_user and debate never given), end_debate always theirs.
  * The user can add more. A mode is
- *   { id, name, description, prompt, hidden, sub, tools: { [tool]: 'on'|'off' }, builtin }
+ *   { id, name, description, prompt, hidden, sub, debater, tools: { [tool]: 'on'|'off' }, known, builtin }
  * where `prompt` is a template ({{VAR_...}}, see Agent.js renderPrompt), `hidden`
- * keeps it out of the picker, `sub` marks the one sub-agents use, and `tools`
- * overrides the Tools settings for that mode (a tool not named follows them).
+ * keeps it out of the picker, `sub` and `debater` mark the ones sub-agents and
+ * debaters use, and `tools` overrides the Tools settings for that mode (a tool not
+ * named follows them). `known` is the tools there were when it was last saved: a
+ * built-in mode saved before a tool existed gets the built-in choice for it.
  *
  * Kept in localStorage as the list of modes, built-in ones included as edited; a
  * built-in one missing from the list is its default. Before modes, Settings had one
@@ -21,11 +26,12 @@
 
 'use strict';
 
-import { DELEGATE_TOOL, ASK_TOOL, EDIT_TOOL, WRITE_TOOL, resolveToolName } from './tools.js';
+import { ALL_TOOL_NAMES, DEBATE_TOOL, DELEGATE_TOOL, ASK_TOOL, EDIT_TOOL, WRITE_TOOL, resolveToolName } from './tools.js';
 
 export const MODES_KEY = 'tinyemu-agent-modes';
 export const DEFAULT_MODE = 'build';
 export const SUB_MODE = 'sub-agent';
+export const DEBATER_MODE = 'debater';
 
 /* What every built-in prompt starts with: who the agent is, on which model, where. */
 const BASE = 'You are TinyEMU, an AI agent running on {{VAR_MODEL_NAME}} (model id {{VAR_MODEL_ID}}). '
@@ -44,12 +50,18 @@ export const SUB_PROMPT = `${BASE}
 
 You are a sub-agent: another agent gave you this task through its delegate tool, and the user is not reading along. Do the task, then end with a report for that agent: what you did, what you found, the paths of anything you created or changed, and anything that failed or is left undone. Your final message is the only thing it receives, so put everything it needs there.`;
 
+export const DEBATER_PROMPT = `${BASE}
+
+You are one of the agents in a debate, which another agent started with its debate tool; the user is not reading along. The agents take turns, round robin. In your turn, work with your tools as you need (read, run, test, and change files under /workspace with edit and write), then end the turn with a statement for the others. They see only your statements and the files you changed, never your tool calls or their results; changes made with edit and write are always reported, so make them that way. Say in your statement what you did, what you found, and where you stand. Argue from evidence (what you read, ran or tested), concede a point only when it is shown, and say plainly what you still disagree with. When you agree that the topic is settled, call end_debate with your verdict in that turn. The debate ends once every agent agrees and nobody changed a file after: if someone does, you will be asked again.`;
+
 export const BUILTIN_MODES = [
     { id: 'build', name: 'Build', description: 'Does the work: reads, changes and runs things.', prompt: BUILD_PROMPT, hidden: false, sub: false, tools: {} },
     { id: 'plan', name: 'Plan', description: 'Looks around and writes a plan; changes nothing.', prompt: PLAN_PROMPT, hidden: false, sub: false,
-        tools: { [EDIT_TOOL]: 'off', [WRITE_TOOL]: 'off', [DELEGATE_TOOL]: 'off' } },
+        tools: { [EDIT_TOOL]: 'off', [WRITE_TOOL]: 'off', [DELEGATE_TOOL]: 'off', [DEBATE_TOOL]: 'off' } },
     { id: SUB_MODE, name: 'Sub-agent', description: 'What sub-agents work in (delegate).', prompt: SUB_PROMPT, hidden: true, sub: true,
         tools: { [DELEGATE_TOOL]: 'off', [ASK_TOOL]: 'off' } },
+    { id: DEBATER_MODE, name: 'Debater', description: 'What a debate\'s agents work in (debate).', prompt: DEBATER_PROMPT, hidden: true, sub: false,
+        debater: true, tools: { [DELEGATE_TOOL]: 'off', [ASK_TOOL]: 'off' } },
 ].map((m) => ({ ...m, builtin: true }));
 
 const OVERRIDES = new Set(['on', 'off']);
@@ -67,15 +79,23 @@ export function modeShape(m) {
         // Names from before snake_case (Edit, Delegate) are kept under the new ones.
         if (OVERRIDES.has(v)) tools[resolveToolName(k)] = v;
     }
+    // A built-in mode saved before a tool existed: that tool as it ships (Plan's debate off).
+    // A record without `known` was saved before there was one: it knew the tools before debate.
+    if (base && m.tools && typeof m.tools === 'object') {
+        const known = Array.isArray(m.known) ? m.known : ALL_TOOL_NAMES.filter((n) => n !== DEBATE_TOOL);
+        for (const [k, v] of Object.entries(base.tools)) if (!known.includes(k) && !(k in tools)) tools[k] = v;
+    }
     return {
         id,
         name: str(m.name, base?.name || id).trim().slice(0, 40),
         description: typeof m.description === 'string' ? m.description.slice(0, 200) : base?.description || '',
         prompt: str(m.prompt, base?.prompt || BUILD_PROMPT),
         hidden: typeof m.hidden === 'boolean' ? m.hidden : !!base?.hidden,
-        // The sub-agent mode is the built-in one; others can't take its place.
+        // The sub-agent and debater modes are the built-in ones; others can't take their place.
         sub: !!base?.sub,
+        debater: !!base?.debater,
         tools,
+        known: [...ALL_TOOL_NAMES],
         builtin: !!base,
     };
 }

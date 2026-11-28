@@ -3,7 +3,8 @@
  * SettingsDialog.jsx — Settings, a modal dialog with sections: Models (the
  * providers), Modes (system prompts and their tools), Tools (the defaults), Skills
  * (the library), Integrations (MCP servers), Agent (features, limits, keeping the
- * page running), Context (compaction), and Data.
+ * page running), Context (the window, how full it is), Context Engineering (how the
+ * agent manages its context), and Data.
  */
 
 import { useTopics } from '../../app/store.js';
@@ -17,12 +18,14 @@ import SkillsSection from './SkillsSection.jsx';
 import IntegrationsSection from './IntegrationsSection.jsx';
 import AgentSection from './AgentSection.jsx';
 import ContextSection from './ContextSection.jsx';
+import ContextEngineeringSection from './ContextEngineeringSection.jsx';
 import DataSection from './DataSection.jsx';
 
 const SECTIONS = [
     ['models', 'Models', ModelsSection], ['modes', 'Modes', ModesSection], ['tools', 'Tools', ToolsSection],
     ['skills', 'Skills', SkillsSection], ['integrations', 'Integrations', IntegrationsSection],
-    ['agent', 'Agent', AgentSection], ['context', 'Context', ContextSection], ['data', 'Data', DataSection],
+    ['agent', 'Agent', AgentSection], ['context', 'Context', ContextSection],
+    ['contextEng', 'Context Engineering', ContextEngineeringSection], ['data', 'Data', DataSection],
 ];
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 

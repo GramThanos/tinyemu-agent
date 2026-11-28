@@ -29,11 +29,13 @@
 'use strict';
 
 import {
-    COMPACT_PROMPT, compactedMessage, DEFAULT_CONTEXT_WINDOW, estimateTokens, isContextOverflow, renderTranscript,
+    COMPACT_PROMPT, compactedMessage, DEFAULT_CONTEXT_WINDOW, estimateTokens, firstRequest, isContextOverflow, renderTranscript,
+    trimmedNote,
 } from './compaction.js';
 import { pauses } from './pause.js';
 import {
-    ASK_TOOL, BASH_TOOL, DELEGATE_TOOL, EDIT_TOOL, GLOB_TOOL, GREP_TOOL, READ_TOOL, TODO_READ, TODO_WRITE, WRITE_TOOL, limitToolOutput,
+    ASK_TOOL, BASH_TOOL, DEBATE_TOOL, DELEGATE_TOOL, EDIT_TOOL, END_DEBATE_TOOL, GLOB_TOOL, GREP_TOOL, READ_TOOL, TODO_READ, TODO_WRITE,
+    WRITE_TOOL, limitToolOutput,
 } from './tools.js';
 
 /* The built-in system prompt. {{VAR_ARCH}} and {{VAR_OS_NAME}} are filled in by
@@ -131,8 +133,9 @@ const waitForNetwork = (ms, signal) => new Promise((resolve) => {
     signal?.addEventListener('abort', done, { once: true });
 });
 
-/* At most `limit()` holders at once (0 or less: no limit); the rest wait in turn. */
-function slots(limit) {
+/** At most `limit()` holders at once (0 or less: no limit); the rest wait in turn.
+ * Sub-agents and debates share one (createDelegate's and createDebate's `running`). */
+export function createSlots(limit) {
     let active = 0;
     let queue = [];
     const max = () => { const n = valueOf(limit); return Number.isInteger(n) && n > 0 ? n : Infinity; };
@@ -165,9 +168,9 @@ const WRAP_UP = {
     empty: 'Your last response was empty.',
     end: 'You stopped without writing a final message.',
 };
-const WRAP_UP_TRIES = 2;
-const WRAP_UP_STEPS = 2;
-const ERROR_RETRY_MS = 2000;
+export const WRAP_UP_TRIES = 2;
+export const WRAP_UP_STEPS = 2;
+export const ERROR_RETRY_MS = 2000;
 const wrapUpPrompt = (why) => `[${why} Stop working now and write your final report for the agent that gave you `
     + 'this task, without calling any more tools: what you did, what you found, the paths of what you created or '
     + 'changed, and what failed or is left undone. Keep it concise: it is all that agent receives.]';
@@ -177,8 +180,8 @@ export const RESUME_NOTE = '[The page was reloaded while you worked, and your wo
     + 'that was running did not finish (its result says so); check its effects before relying on them. Carry on with '
     + 'your task from where you were.]';
 
-/* Call every hook of `a`, then the same one of `b`. */
-function chainHooks(a, b) {
+/** Call every hook of `a`, then the same one of `b`. */
+export function chainHooks(a, b) {
     if (!b) return a;
     const out = { ...b };
     for (const [k, fn] of Object.entries(a)) {
@@ -190,12 +193,14 @@ function chainHooks(a, b) {
 /**
  * The Delegate tool's runner, for createTools({ delegate }): forks the calling
  * agent's provider into a new conversation, runs the task with the caller's tools
- * less ask_user (`tools` when the caller passes none) and resolves to the
+ * less ask_user and debate (`tools` when the caller passes none) and resolves to the
  * sub-agent's final message: only that reaches the caller, never its steps.
  * Delegate stays unless `toolsFor` takes it out (the page's sub-agent mode does,
  * by default). A sub-agent that delegates in turn goes one level deeper, up to
  * `maxDepth`; while it waits for its own sub-agents it gives up its place among
- * the `maxConcurrent`, which they would otherwise wait for for ever.
+ * the `maxConcurrent`, which they would otherwise wait for for ever. `running`
+ * (createSlots) shares those places with a debate (debate.js); without it the
+ * runner has its own, of `maxConcurrent`.
  *
  * Each sub-agent gets its own shell (tools.forShell), so its `cd` and variables
  * don't move the caller's. Its progress goes to the call's onOutput; its usage to
@@ -227,9 +232,9 @@ function chainHooks(a, b) {
 export function createDelegate({
     tools, system = SUBAGENT_PROMPT, maxSteps = SUBAGENT_MAX_STEPS, maxConcurrent = 0, on = {}, context = {}, log = null,
     emptyRetries = EMPTY_RETRIES, toolOutputMax = null, view = null, networkRetryMs = NETWORK_RETRY_MS,
-    networkRetries = NETWORK_RETRIES, toolsFor = null, maxDepth = SUBAGENT_MAX_DEPTH,
+    networkRetries = NETWORK_RETRIES, toolsFor = null, maxDepth = SUBAGENT_MAX_DEPTH, running = null,
 }) {
-    const running = slots(maxConcurrent);
+    running ??= createSlots(maxConcurrent);
     let count = 0;
     // A sub-agent waiting for its own sub-agents lends them its place, and takes it
     // back (waiting if need be) once the last of them is done.
@@ -266,8 +271,9 @@ export function createDelegate({
             throw e;
         }
         try {
-            // The caller's tools, so the shell starts where the caller's is.
-            const base = callerTools?.without ? callerTools.without(ASK_TOOL) : tools;
+            // The caller's tools, so the shell starts where the caller's is. A debate
+            // is the main agent's only.
+            const base = callerTools?.without ? callerTools.without(ASK_TOOL, DEBATE_TOOL) : tools;
             // A number no shell has yet: the count starts over after a reload, while
             // resumed sub-agents keep their shells.
             const taken = new Set((base.shells?.() || []).map((x) => x.name));
@@ -297,8 +303,12 @@ export function createDelegate({
                 usage: (u, kind) => on.usage?.(u, kind, ctx),
                 retrying(why) { line(`  ↻ ${why}`); },
                 compacted(c) {
-                    line(`⟲ compacted the context: ${c.before.toLocaleString()} → ~${c.after.toLocaleString()} tokens`);
+                    line(`⟲ ${c.method === 'trim' ? 'trimmed' : 'compacted'} the context: ${c.before.toLocaleString()} → ~${c.after.toLocaleString()} tokens`);
                     on.compacted?.(c, ctx);
+                },
+                contextEdited(c) {
+                    line(`⟲ cleared ${c.cleared} old tool result${c.cleared === 1 ? '' : 's'}: ${c.before.toLocaleString()} → ~${c.after.toLocaleString()} tokens`);
+                    on.contextEdited?.(c, ctx);
                 },
                 compactFailed(e) { line(`  ✗ compaction failed: ${e.message}`); },
             };
@@ -386,7 +396,8 @@ export function createDelegate({
 /* The argument that identifies a call best, for one-line progress. */
 export const TOOL_ARG = {
     [READ_TOOL]: 'path', [EDIT_TOOL]: 'path', [WRITE_TOOL]: 'path', [GLOB_TOOL]: 'pattern', [GREP_TOOL]: 'pattern',
-    [BASH_TOOL]: 'command', skill: 'name', [DELEGATE_TOOL]: 'description',
+    [BASH_TOOL]: 'command', skill: 'name', [DELEGATE_TOOL]: 'description', [DEBATE_TOOL]: 'description',
+    [END_DEBATE_TOOL]: 'verdict',
 };
 
 /** That argument's text; for ask_user, its first question; for todo_write, the list's state. */
@@ -410,10 +421,23 @@ export function toolArgText(call) {
         .join(' ').slice(0, 200);
 }
 
-function toolArg(call) {
+/** toolArgText, on one line of at most 120 characters: for progress lines. */
+export function toolArg(call) {
     const v = toolArgText(call);
     const line = v.split('\n')[0];
     return line.length > 120 || v.includes('\n') ? `${line.slice(0, 120)}…` : line;
+}
+
+/* Each turn's size in characters of text, from transcript entries with `turn`
+ * (entries without one count as turn 0): to estimate what a trim keeps. */
+export function turnSizes(entries) {
+    const sizes = [];
+    for (const e of entries) {
+        const t = Number.isInteger(e.turn) && e.turn >= 0 ? e.turn : 0;
+        while (sizes.length <= t) sizes.push(0);
+        sizes[t] += String(e.text ?? '').length + 20;
+    }
+    return sizes;
 }
 
 /* A message the user sent while the agent worked, as the model gets it. */
@@ -426,16 +450,27 @@ export class Agent {
      * @param {object} opts.tools     from createTools()
      * @param {object} [opts.on]      UI callbacks: text, thinking, stepStart,
      *                                toolStart(call), toolOutput(call, text),
-     *                                toolEnd(call, result, { ms }), usage(u, kind)
+     *                                toolEnd(call, result, { ms, written }) (written:
+     *                                the paths a bash call changed, or null when its
+     *                                shell can't tell, as the VM's can't), usage(u, kind)
      *                                with kind 'compaction' for a summary's own
      *                                request, context(info), compactStart(reason),
-     *                                compacted(c), compactFailed(error),
-     *                                retrying(why), injected(item)
+     *                                compacted(c) (c.method 'summarize' or 'trim'),
+     *                                contextEdited(c) (old tool results cleared),
+     *                                compactFailed(error), retrying(why), injected(item)
      * @param {number|() => number} [opts.maxSteps]  steps per turn, read at each step
      * @param {object} [opts.context] functions read at each check: auto() whether
      *                                to compact by itself, threshold() the share of
      *                                the window that triggers it, limit(provider)
-     *                                the window in tokens
+     *                                the window in tokens. Optional, given `meta`
+     *                                (js/context.js): method() 'summarize' or 'trim',
+     *                                keepTurns() turns a summary keeps as they were,
+     *                                trimKeep() turns a trim keeps, prompt() the
+     *                                summarizer's (null: COMPACT_PROMPT), keepFirst()
+     *                                carry the first request word for word, clearing()
+     *                                null or { threshold, keep, minChars, exclude } to
+     *                                clear old tool results, carry() text kept through
+     *                                both (a scratchpad, a to-do list)
      * @param {() => string} [opts.system]  the system prompt, read at each message;
      *                                a change goes to the provider (setSystem). Leave
      *                                it out to keep the provider's own.
@@ -541,6 +576,8 @@ export class Agent {
             trigger: this._trigger(limit),
             compactions: this.compactions,
             last: this.lastCompaction,
+            clears: this.clears || 0,
+            lastClear: this.lastClear || null,
         };
     }
 
@@ -572,13 +609,22 @@ export class Agent {
         if (!provider.transcript || !provider.resetHistory || !provider.fork) {
             throw new Error('This model connection cannot compact its context.');
         }
-        const entries = provider.transcript();
-        if (!entries.length) return null;
+        const all = provider.transcript();
+        if (!all.length) return null;
         const limit = this.context.limit(provider);
+        // The latest turns may stay as they were (a provider that can edit by turns),
+        // as long as they take at most half of what triggers a compaction.
+        const turns = turnSizes(all);
+        let kept = provider.dropTurns ? Math.max(0, Math.min(this._opt('keepTurns', 0), turns.length - 1)) : 0;
+        const total = turns.reduce((a, b) => a + b, 0) || 1;
+        const tailShare = (k) => turns.slice(turns.length - k).reduce((a, b) => a + b, 0) / total;
+        while (kept > 0 && this.used * tailShare(kept) > this._trigger(limit) / 2) kept--;
+        const entries = kept ? all.filter((e) => e.turn < turns.length - kept) : all;
         // The transcript has to fit the summarizer's own request, with room to answer.
         const text = renderTranscript(entries, Math.floor((limit - (provider.maxOutput || 0)) * 0.6 * 4));
         on.compactStart?.(reason);
-        const writer = provider.fork({ system: COMPACT_PROMPT, tools: [] });
+        const prompt = this._opt('prompt', null);
+        const writer = provider.fork({ system: typeof prompt === 'string' && prompt.trim() ? prompt : COMPACT_PROMPT, tools: [] });
         writer.addUser(`${text}\n\n[End of the transcript. Write the summary now.]`);
         let summary = '';
         const step = await writer.step({
@@ -590,26 +636,127 @@ export class Agent {
         if (step.stop === 'aborted' || signal?.aborted) return { aborted: true };
         if (!summary.trim()) throw new Error(step.detail || `the summary came back empty (${step.stop})`);
 
-        const message = compactedMessage(summary, midTurn, this.task);
+        const message = compactedMessage(summary, midTurn, this.task, { first: this._first(all), carry: this._carry(), kept });
         const before = this.used;
-        provider.resetHistory(message);
+        if (kept) provider.resetHistory(message, kept);
+        else provider.resetHistory(message);
         this.compactions++;
         // Every request also carries the system prompt and the tool definitions.
         this.used = estimateTokens(message) + estimateTokens(String(provider.system ?? ''))
-            + estimateTokens(JSON.stringify(this.tools.defs ?? []));
+            + estimateTokens(JSON.stringify(this.tools.defs ?? [])) + (kept ? Math.ceil(Math.max(0, before - this._overhead()) * tailShare(kept)) : 0);
         this.estimated = true;
         // measured: the real context size, filled in at the next response.
-        this.lastCompaction = { reason, before, after: this.used, measured: null, at: Date.now(), summary: summary.trim() };
-        this._log('compaction', { reason, before, after: this.used, summary: summary.trim() });
+        this.lastCompaction = { method: 'summarize', reason, kept, before, after: this.used, measured: null, at: Date.now(), summary: summary.trim() };
+        this._log('compaction', { method: 'summarize', reason, kept, before, after: this.used, summary: summary.trim() });
         on.compacted?.({ ...this.lastCompaction, count: this.compactions });
         on.context?.(this.contextInfo());
         return this.lastCompaction;
     }
 
-    /* An automatic compaction; a failure is reported and the turn goes on without it. */
+    /* The page's context options that aren't always given (tests, older callers). */
+    _opt(name, fallback) {
+        const fn = this.context[name];
+        try { return typeof fn === 'function' ? fn(this.meta) ?? fallback : fallback; } catch { return fallback; }
+    }
+
+    /* What the page keeps for this agent outside the history (its scratchpad, its
+     * to-do list), to carry through a compaction or a trim. */
+    _carry() { const t = this._opt('carry', null); return typeof t === 'string' && t.trim() ? t : null; }
+
+    /* The first request to carry word for word, when the settings say so (a sub-agent has its task). */
+    _first(entries) { return !this.task && this._opt('keepFirst', false) ? firstRequest(entries) : null; }
+
+    /* What every request carries besides the messages: the system prompt and the tools. */
+    _overhead() {
+        return estimateTokens(String(this.provider.system ?? '')) + estimateTokens(JSON.stringify(this.tools.defs ?? []));
+    }
+
+    /* When old tool results are cleared: at this share of the window, less a reply's room. */
+    _clearTrigger(clearing, limit = this.context.limit(this.provider)) {
+        const room = Math.min(this.provider.maxOutput || 0, limit / 2);
+        return Math.floor((limit - room) * clearing.threshold);
+    }
+
+    /**
+     * Replace the output of old tool results with a short note (observation
+     * masking): all but the last `keep`, of at least `minChars` characters, and not
+     * of the tools in `exclude`. Cheap: no model call. A provider without
+     * clearToolResults (the tests' fakes) skips it.
+     * @returns {object|null} { cleared, chars, before, after } or null if nothing was cleared
+     */
+    clearToolResults({ keep = 3, minChars = 1000, exclude = [], reason = 'manual' } = {}) {
+        if (!this.provider.clearToolResults) return null;
+        const r = this.provider.clearToolResults({ keep, minChars, exclude: new Set(exclude) });
+        if (!r?.cleared) return null;
+        const before = this.used;
+        this.used = Math.max(0, this.used - Math.ceil(r.chars / 4));
+        this.estimated = true;
+        const done = { method: 'clear', reason, cleared: r.cleared, chars: r.chars, before, after: this.used, at: Date.now() };
+        this.lastClear = done;
+        this.clears = (this.clears || 0) + 1;
+        this._log('context', done);
+        this.on.contextEdited?.(done);
+        this.on.context?.(this.contextInfo());
+        return done;
+    }
+
+    /**
+     * Drop the oldest turns, keeping the last `keep` (trimming, a sliding window):
+     * no model call, but what was dropped is gone. The user's first request (or a
+     * sub-agent's task) and what the page carries go into a note before what is
+     * left; a compaction summary at the start stays. Fewer turns are kept when the
+     * last ones alone are still over the trigger. A provider without dropTurns
+     * can't trim. @returns {object|null} what was done, or null if nothing could go
+     */
+    trim({ keep = 4, reason = 'manual' } = {}) {
+        const { provider } = this;
+        if (!provider.dropTurns || !provider.transcript) return null;
+        const entries = provider.transcript();
+        const turns = turnSizes(entries);
+        const n = turns.length;
+        if (n < 2) return null;
+        const firstText = String(entries.find((e) => e.role === 'user')?.text ?? '');
+        // An earlier summary is all that is left of what came before it: keep it.
+        const from = /^\[Context (compacted|trimmed)/.test(firstText) ? 1 : 0;
+        const total = turns.reduce((a, b) => a + b, 0) || 1;
+        const trigger = this._trigger();
+        keep = Math.max(1, Math.min(keep, n - from - 1));
+        if (keep < 1 || n - keep <= from) return null;
+        // Kept turns' share of the context, by their text: fewer when they don't fit.
+        const share = (k) => turns.slice(n - k).reduce((a, b) => a + b, 0) / total;
+        while (keep > 1 && this.used * share(keep) >= trigger) keep--;
+        const note = trimmedNote(n - keep - from, { task: this.task, first: from === 0 ? this._first(entries) : null, carry: this._carry() });
+        const dropped = provider.dropTurns(from, n - keep, note);
+        if (!dropped) return null;
+        const before = this.used;
+        const keptShare = (turns.slice(0, from).reduce((a, b) => a + b, 0) + turns.slice(n - keep).reduce((a, b) => a + b, 0)) / total;
+        // The system prompt and the tools stay whole; the messages shrink by what was dropped.
+        const overhead = Math.min(before, this._overhead());
+        this.used = overhead + Math.ceil((before - overhead) * keptShare) + estimateTokens(note);
+        this.estimated = true;
+        this.compactions++;
+        this.lastCompaction = { method: 'trim', reason, dropped, kept: keep, before, after: this.used, measured: null, at: Date.now() };
+        this._log('compaction', { method: 'trim', reason, dropped, kept: keep, before, after: this.used });
+        this.on.compacted?.({ ...this.lastCompaction, count: this.compactions });
+        this.on.context?.(this.contextInfo());
+        return this.lastCompaction;
+    }
+
+    /*
+     * Before a message and between steps: clear old tool results when the context
+     * passes their trigger, then, past the compaction trigger, trim or summarize
+     * (as the settings say). A trim that can drop nothing falls back to a summary.
+     * A failure is reported and the turn goes on without it.
+     */
     async _autoCompact(signal, midTurn) {
-        if (!this.context.auto() || this.used < this._trigger()) return;
+        const limit = this.context.limit(this.provider);
+        const clearing = this._opt('clearing', null);
+        if (clearing && this.used >= this._clearTrigger(clearing, limit)) {
+            try { this.clearToolResults({ ...clearing, reason: 'auto' }); } catch (e) { this.on.compactFailed?.(e); }
+        }
+        if (!this.context.auto() || this.used < this._trigger(limit)) return;
         try {
+            if (this._opt('method', 'summarize') === 'trim' && this.trim({ keep: this._opt('trimKeep', 4), reason: 'auto' })) return;
             await this.compact({ signal, reason: 'auto', midTurn });
         } catch (e) {
             this.on.compactFailed?.(e);
@@ -767,13 +914,16 @@ export class Agent {
         const chars = content.length;
         const via = out.via ?? null;          // where it ran: vm, page, user or model (tools.js)
         const health = out.health ?? null;    // the guest's memory and load after a Bash call
+        // The paths a bash call changed, when its shell can tell (bash.js); null: unknown.
+        const written = Array.isArray(out.written) ? out.written : null;
         result = { content: limitToolOutput(content, this._outputCap()), isError: !!result.isError || ctl.signal.aborted };
         const ms = Date.now() - started;
         this._log('tool', {
             id: call.id, name: call.name, input: call.input, content: result.content, isError: result.isError, ms,
             chars, capped: result.content.length < chars, stopped: stoppedByUser, via, health,
+            ...(written ? { written } : {}),
         });
-        on.toolEnd?.(call, result, { ms });
+        on.toolEnd?.(call, result, { ms, written });
         return { id: call.id, ...result };
     }
 

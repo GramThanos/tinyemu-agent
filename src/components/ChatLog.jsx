@@ -15,12 +15,12 @@
 
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toolArgText } from '../../js/Agent.js';
-import { BASH_TOOL, DELEGATE_TOOL, resolveToolName } from '../../js/tools.js';
+import { BASH_TOOL, DEBATE_TOOL, DELEGATE_TOOL, resolveToolName } from '../../js/tools.js';
 import { useTopics } from '../app/store.js';
 import { fmt, seconds } from '../app/state.js';
 import { envLabelOf } from '../app/machines.js';
 import { envKeyOf, projectOf } from '../app/world.js';
-import { cardsOpen, logTopic, subChatOf, touch } from '../app/sessions.js';
+import { cardsOpen, debatersOf, logTopic, subChatOf, touch } from '../app/sessions.js';
 import { switchChat } from '../app/chatOps.js';
 import { Markdown } from './Markdown.jsx';
 
@@ -62,7 +62,23 @@ function Clock({ since }) {
     return seconds(Math.round((Date.now() - since) / 1000) * 1000);
 }
 
-const ToolCard = memo(function ToolCard({ it, s, sub }) {
+/* The chats a call's card opens: a delegate call's sub-agent, a debate's debaters. */
+function subChatsOf(s, call) {
+    const name = resolveToolName(call.name);
+    if (name === DELEGATE_TOOL) {
+        const c = subChatOf(s.chat.id, call.id);
+        return c ? [{ id: c.id, label: 'open ↗', title: 'Open this sub-agent\'s conversation (read-only)' }] : [];
+    }
+    if (name === DEBATE_TOOL) {
+        return debatersOf(s.chat.id, call.id).map((c) => ({ id: c.id, label: `${c.subName} ↗`, title: `Open ${c.subName}'s side of the debate (read-only)` }));
+    }
+    return [];
+}
+
+/* Redrawn when its item moves on (v) or the chats it opens change (subsKey). */
+const sameCard = (a, b) => a.it === b.it && a.v === b.v && a.s === b.s && a.subsKey === b.subsKey;
+
+const ToolCard = memo(function ToolCard({ it, s, subs }) {
     const [open] = useState(cardsOpen.get);
     const card = useRef(null);
     const out = useRef(null);
@@ -83,7 +99,10 @@ const ToolCard = memo(function ToolCard({ it, s, sub }) {
                 {it.running && <span className="spinner" title="running" />}
                 <span className="tstat" title={it.statTitle}>{it.running ? <Clock since={it.started} /> : it.statText}</span>
                 {it.running && button('stop', it.stopping ? 'stopping…' : '■ stop', 'Stop this call only; the agent carries on and is told', stop, it.stopping)}
-                {sub && button('open', 'open ↗', 'Open this sub-agent\'s conversation (read-only)', () => switchChat(sub))}
+                {subs.length > 0 && (
+                    // One float, so a debate's debaters keep their speaking order.
+                    <span className="tsubs">{subs.map((x) => <span key={x.id}>{button('open', x.label, x.title, () => switchChat(x.id))}</span>)}</span>
+                )}
                 <span className="name">{call.name}</span>
                 {resolveToolName(call.name) === BASH_TOOL && call.input?.shell && <span className="tshell">{` [${call.input.shell}]`}</span>}
                 {` ${toolArgText(call)}`}
@@ -92,14 +111,25 @@ const ToolCard = memo(function ToolCard({ it, s, sub }) {
             <pre ref={out}>{it.output}</pre>
         </details>
     );
-});
+}, sameCard);
 
 const Compaction = memo(function Compaction({ it }) {
     const { c, who } = it;
     const how = { auto: 'automatically', overflow: 'after the model reported a full context', manual: 'by hand' }[c.reason] || '';
+    // Context engineering's other edits (js/context.js): a trim drops old exchanges,
+    // a clear replaces old tool output; neither has a summary to show.
+    if (c.method === 'clear') {
+        return <div className="compaction">{`⟲ Cleared ${c.cleared} old tool result${c.cleared === 1 ? '' : 's'} of ${who} ${how} `
+            + `(${fmt(c.chars)} characters): ${fmt(c.before)} → ~${fmt(c.after)} tokens`}</div>;
+    }
+    if (c.method === 'trim') {
+        return <div className="compaction">{`⟲ Trimmed ${who} ${how}: dropped ${c.dropped} earlier exchange${c.dropped === 1 ? '' : 's'}, `
+            + `kept the last ${c.kept}: ${fmt(c.before)} → ~${fmt(c.after)} tokens`}</div>;
+    }
+    const kept = c.kept ? `, the last ${c.kept === 1 ? 'exchange' : `${c.kept} exchanges`} kept as ${c.kept === 1 ? 'it was' : 'they were'}` : '';
     return (
         <details className="compaction">
-            <summary>{`⟲ Compacted ${who} ${how}: ${fmt(c.before)} → ~${fmt(c.after)} tokens (compaction ${c.count})`}</summary>
+            <summary>{`⟲ Compacted ${who} ${how}: ${fmt(c.before)} → ~${fmt(c.after)} tokens (compaction ${c.count}${kept})`}</summary>
             <pre>{c.summary}</pre>
         </details>
     );
@@ -193,8 +223,8 @@ function ChatLog({ s, open }) {
                 if (it.kind === 'thinking') return <Thinking key={it.id} it={it} v={it.v} />;
                 if (it.kind === 'compaction') return <Compaction key={it.id} it={it} v={it.v} />;
                 if (it.kind === 'welcome') return <Welcome key={it.id} s={s} />;
-                const sub = resolveToolName(it.call.name) === DELEGATE_TOOL ? subChatOf(s.chat.id, it.call.id)?.id : null;
-                return <ToolCard key={it.id} it={it} v={it.v} s={s} sub={sub} />;
+                const subs = subChatsOf(s, it.call);
+                return <ToolCard key={it.id} it={it} v={it.v} s={s} subs={subs} subsKey={subs.map((x) => x.id).join()} />;
             })}
             {s.waiting && <Waiting w={s.waiting} />}
             {[...s.queued.values()].map((q) => <Queued key={q.id} q={q} />)}

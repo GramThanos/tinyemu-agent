@@ -7,7 +7,7 @@
 
 'use strict';
 
-import { DEFAULT_MODE, defaultOf, ModeStore, modePolicy, modeShape, newModeId, SUB_MODE } from '../../js/modes.js';
+import { DEBATER_MODE, DEFAULT_MODE, defaultOf, ModeStore, modePolicy, modeShape, newModeId, SUB_MODE } from '../../js/modes.js';
 import { emit } from './store.js';
 import { chatById, S } from './state.js';
 import { setSettings, settings } from './settings.js';
@@ -26,18 +26,21 @@ export function saveModes() {
 }
 
 export const modeById = (id) => S.modes.find((m) => m.id === id) || null;
-/* The mode a chat works in: its own, else build. A sub-agent's chat: the sub-agent mode. */
+/* The mode a chat works in: its own, else build. A sub-agent's chat: the sub-agent
+ * mode; a debater's (c.debate): the debater mode. */
 export function modeOf(c) {
-    if (c?.kind === 'sub') return modeById(SUB_MODE);
+    if (c?.kind === 'sub') return modeById(c.debate ? DEBATER_MODE : SUB_MODE);
     return modeById(c?.mode) || modeById(DEFAULT_MODE);
 }
 export const subMode = () => modeById(SUB_MODE);
-/* The modes the picker offers: not hidden, not the sub-agent one, and a chat's own. */
-export const pickableModes = (c) => S.modes.filter((m) => (!m.hidden && !m.sub) || m === modeOf(c));
+export const debaterMode = () => modeById(DEBATER_MODE);
+/* The modes the picker offers: not hidden, not the sub-agent or debater one, and a chat's own. */
+export const pickableModes = (c) => S.modes.filter((m) => (!m.hidden && !m.sub && !m.debater) || m === modeOf(c));
 
 /** A tool policy that follows a chat's mode as it changes (tools.withPolicy). */
 export const policyOf = (c) => (name) => modePolicy(modeOf(chatById(c.id) || c), name);
 export const subPolicy = () => (name) => modePolicy(subMode(), name);
+export const debaterPolicy = () => (name) => modePolicy(debaterMode(), name);
 
 /** Put a mode in place of the one with its id, or add it. */
 export function putMode(m) {

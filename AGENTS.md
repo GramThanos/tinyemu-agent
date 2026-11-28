@@ -31,20 +31,22 @@ Three layers:
 | `src/app/store.js` | Topics (`emit`, `useTopics`): how state reaches React |
 | `src/app/state.js` | Shared state (`S`, `UI`), storage and formatting helpers; imports no other `src/app` module |
 | `src/app/sessions.js` | Each chat's session and log items, the agent hooks (`uiHooks`), recording and saving chats |
-| `src/app/agents.js` | Each chat's agent, turns, queued messages, ask_user, sub-agents' chats, to-do lists, resuming after a reload |
+| `src/app/agents.js` | Each chat's agent, turns, queued messages, ask_user, sub-agents' and debaters' chats, to-do lists, resuming after a reload |
 | `src/app/chatOps.js` | Opening, making and deleting chats; saving and deleting projects |
 | `src/app/world.js` | Skills library, projects and their runtimes (`rt`), the environment pool, `chatTools`, the system prompt per chat |
 | `src/app/models.js`, `modes.js`, `mcpServers.js`, `settings.js` | Providers and picks; modes; MCP servers; settings |
 | `src/app/files.js`, `machines.js`, `stats.js`, `data.js`, `dialogs.js`, `layout.js`, `boot.js` | Files tab; distros and VM options; per-chat figures; Settings → Data; dialogs; layout; start and `window.agentDemo` |
-| `js/Agent.js` | The provider-independent loop, the provider interface, `createDelegate`, compaction |
+| `js/Agent.js` | The provider-independent loop, the provider interface, `createDelegate`, `createSlots`, compaction, trimming, clearing tool results |
+| `js/debate.js` | `createDebate`: the debate tool's agents taking turns, their messages, agreement, its saved state |
+| `js/context.js` | Context engineering: its settings, presets, what a compaction carries, the memory prompt |
 | `js/tools.js` | Tool definitions and `createTools`: validation, shells, page-served files, per-file order, policies, ask_user, to-dos |
 | `js/environments.js` | `EnvironmentPool`, `ProjectEnvs`, `Environment` (bash.js or a VM), `createJsBridge` |
-| `js/providerStore.js`, `js/providers/*.js` | Providers, presets, per-model settings, `Connections`; one file per wire format |
+| `js/providerStore.js`, `js/providers/*.js` | Providers, presets, per-model settings, `Connections`; one file per wire format; `history.js` edits any of them by turns |
 | `js/modes.js`, `js/mcp.js`, `js/skills.js`, `js/projects.js`, `js/volumes.js` | Modes; MCP client and hub; skills; project records and storage keys; `VolumeHost` |
 | `js/GuestBridge.js`, `js/bashjs.js`, `js/LinkedFolders.js` | The guest channel; bash in bash.js; linked folders |
 | `js/figures.js`, `js/compaction.js`, `js/chats.js`, `js/pause.js`, `js/keepAwake.js`, `js/distros.js`, `js/zip.js` | Figures; compaction helpers; chat store; the pause-aware clock; keeping the page awake; where machines come from; zips |
 | `vite.config.js` | The build, the dev server (no-store; local distros from `TINYEMU_DISTROS`), the release's extra files |
-| `tests/*.test.mjs` | Node tests: tools and loop, projects, providers, modes and to-dos, MCP (against `tests/fixtures/mcpServer.mjs`) |
+| `tests/*.test.mjs` | Node tests: tools and loop, projects, providers, modes and to-dos, context engineering, MCP (against `tests/fixtures/mcpServer.mjs`) |
 
 The engine (`x86emu-wasm.{js,wasm}`) isn't in `deps/` or the site: it loads from
 TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both machines
@@ -119,7 +121,8 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   `createJsBridge` quotes them; drop that once bash.js is fixed. It has no abort
   signal or per-call cwd: `run()` races a timer and `cd`s first. A pure-CPU loop runs
   on microtasks, so only `maxLoopIterations` bounds it. Calls in one session run one
-  at a time.
+  at a time, which is what lets a session's file callbacks attribute writes to its
+  current call (`written`); keep the callbacks per session.
 - **Escaping:** paths go into scripts through `shQuote`; large or binary input goes
   in as a file. Never interpolate model input unquoted.
 - **The tool list is dynamic:** `tools.defs` is read at each send (skills, MCP
@@ -128,8 +131,10 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **A view's policy chooses tools** (`withPolicy(fn)`: true, false, or undefined for
   the `isEnabled` default), and `run` refuses what the view doesn't offer.
   `without()` always wins: sub-agents never get ask_user. delegate is the
-  sub-agent mode's choice (off as it ships).
-- **ask_user and the to-do tools are the page's.** ask_user never reaches a
+  sub-agent mode's choice (off as it ships). `withOwn([{ def, run }])` adds tools of
+  one view only, which no policy turns off (a debater's end_debate); they aren't in
+  `ALL_TOOL_NAMES`, so Settings has no toggle for them.
+- **ask_user, the to-do tools and the scratchpad are the page's.** ask_user never reaches a
   sub-agent and doesn't wait for the VM; `validateInput` checks top-level types only,
   `askQuestions` the items. To-do lists are per agent, on its chat record
   (`ctx.meta.chatId`), and never touch the guest.
@@ -217,6 +222,22 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **`resetHistory` starts a new conversation**, so no thinking block is edited (Claude
   checks).
 - **A request with no tools omits `tools`:** some servers reject `[]`.
+- **Context engineering edits the history only by whole turns or tool results**
+  (`js/providers/history.js`, through each provider's adapter): a turn starts at a
+  user message that isn't tool results (in Claude's, a message sent meanwhile rides
+  inside the tool results and starts nothing), so dropping turns never parts a call
+  from its result and never edits a reply (Claude's thinking). A summary or note goes
+  before the next turn's text, not as a message of its own. A new provider needs
+  `transcript()` entries with `turn`, `resetHistory(text, keep)`, `dropTurns` and
+  `clearToolResults`; without `dropTurns` the Agent only summarizes everything.
+- **Clearing and trimming change the history in place:** the next request misses the
+  prompt cache once, which is why both run at a threshold, not at every step. The
+  context size after them is an estimate until the next response.
+- **The memory file is read before a user message** (`refreshMemory`), never
+  mid-turn, so the system prompt (and its cache) stays steady during a turn.
+- **A preset sets every context setting but the user's own text** (`compactPrompt`,
+  `memoryPath`). A new context setting goes in `CONTEXT_DEFAULTS` and
+  `normalizeContext`, and in each preset that should change it.
 - **The Context panel measures only the total**; its parts are estimates from text
   (`js/figures.js`, tested) and always add up to the window.
 
@@ -238,7 +259,7 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   never stops the agent.
 
 ### Delegate
-- **Sub-agents get the caller's tools less ask_user, in their own shell,** then the
+- **Sub-agents get the caller's tools less ask_user and debate, in their own shell,** then the
   sub-agent mode's policy (`toolsFor`), which turns delegate off unless the user turns
   it on. Only the final message goes back; a turn without one is asked for a report
   (`WRAP_UP_TRIES`).
@@ -254,7 +275,31 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **`fork()` shares the client or engine, not the history.** WebLLM forks share one
   engine, so generations queue on it (`_exclusive`).
 - **`maxConcurrent` caps sub-agents at once;** the rest queue, and Stop can leave the
-  queue.
+  queue. The page's delegate and debate share one `createSlots` (`running`): a debate
+  holds one place, and lends it while a debater waits for its own sub-agents.
+
+### Debate
+- **The main agent's only.** Sub-agents' tools are `without(ASK_TOOL, DEBATE_TOOL)`,
+  and so are debaters'; a call with `ctx.delegation` is refused. Debaters work in the
+  built-in debater mode (`debater: true`, hidden), then get end_debate through
+  `withOwn`, so the mode can't take it away.
+- **Each debater sees only the others' statements,** the files they changed, a
+  count of their bash calls, and their votes: never their calls. Its own provider
+  fork keeps its whole conversation across turns.
+- **Agreement:** end_debate in a turn is a vote; a turn without one withdraws it, and
+  a turn that changed a file withdraws everyone else's. It ends when every vote is
+  in, or at `max_rounds` (capped by Settings). A change is edit or write, or a bash
+  call whose toolEnd `written` lists paths: bash.js reports them (its session's file
+  callbacks note what each call changed outside /tmp; bash.js's own `wrote` flag goes
+  to `ctx.out.wrote`). The VM can't tell (`written` null), so its bash calls never
+  count: counting every command would never let a reviewer that runs the tests
+  agree. The prompts tell debaters to change files with edit and write.
+- **Its state is plain JSON** (`save(state, ctx)`, before and after every turn, null
+  at the end), kept on the chat that started it (`c.debates[callId]`). A resume
+  rebuilds each debater from its chat's history, and one with none starts again from
+  the topic (`spoken` false). A new field the loop depends on goes in that state.
+- **Debaters' chats share the debate call's `callId`;** they are told apart by
+  `c.debate.index`. `subChatOf` skips them; use `debatersOf`.
 
 ### Providers
 - **Implement the interface** at the top of `Agent.js`: `step()` returns `{ stop,
@@ -285,9 +330,13 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   `promptVars(c)` (`MODE`, `ARCH`, `OS_NAME`, `MODEL_NAME`, `MODEL_ID`), read at every
   send. Sub-agents get the sub-agent mode's template with the delegating chat's
   variables. A new variable goes in `promptVars()`, `PROMPT_VAR_HELP` and README.
+  Debaters get the debater mode's template, then `debaterPrompt` adds who they are.
 - **Modes choose tools through a policy, never by rebuilding tools** (`chatTools(c)`
   reads the chat's mode at each use). Built-in modes can be reset, not deleted; only
-  the built-in sub-agent mode is `sub`.
+  the built-in sub-agent mode is `sub`, only the built-in debater mode `debater`.
+- **A new tool a built-in mode should turn off** goes in that mode's `tools`; a mode
+  saved before the tool existed lacks it in `known`, and `modeShape` adds the
+  built-in choice. A record with no `known` counts as knowing every tool but debate.
 
 ### The page
 - **State lives in `src/app` as plain objects changed in place; React subscribes to

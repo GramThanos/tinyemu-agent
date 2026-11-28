@@ -26,7 +26,7 @@
 'use strict';
 
 import { ChatStore, MAX_EXCHANGES, MemoryChatStore } from '../../js/chats.js';
-import { DELEGATE_TOOL } from '../../js/tools.js';
+import { DEBATE_TOOL, DELEGATE_TOOL } from '../../js/tools.js';
 import { emit } from './store.js';
 import { formatSize, S, seconds, stampText } from './state.js';
 import { settings } from './settings.js';
@@ -147,7 +147,11 @@ export function toolStatText(result, ms) {
     const bytes = new TextEncoder().encode(result.content || '').length;
     return `${seconds(ms)} · ${lines} line${lines === 1 ? '' : 's'} · ${formatSize(bytes)}`;
 }
-export const subChatOf = (parentId, callId) => S.chats.find((x) => x.kind === 'sub' && x.parent === parentId && x.callId === callId) || null;
+export const subChatOf = (parentId, callId) => S.chats.find((x) => x.kind === 'sub' && !x.debate && x.parent === parentId && x.callId === callId) || null;
+/* A debate call's debaters' chats, in speaking order (those still kept). */
+export const debatersOf = (parentId, callId) => S.chats
+    .filter((x) => x.kind === 'sub' && x.debate && x.parent === parentId && x.callId === callId)
+    .sort((a, b) => a.debate.index - b.debate.index);
 
 export const addThinkingBox = (text = '') => addItem({ kind: 'thinking', text });
 export const addCompactionCard = (c, who = 'the conversation') => addItem({ kind: 'compaction', c, who });
@@ -321,9 +325,9 @@ export function uiHooks(s) {
         toolEnd(call, result, stats = {}) {
             const it = s.cards.get(call.id);
             if (!it) return;
-            // A sub-agent's progress stays above its report; other output is replaced.
-            const output = call.name === DELEGATE_TOOL && it.output
-                ? `${it.output}\n\n── ${result.isError ? 'failed' : 'report'} ──\n${result.content}`
+            // A sub-agent's or a debate's progress stays above its report; other output is replaced.
+            const output = (call.name === DELEGATE_TOOL || call.name === DEBATE_TOOL) && it.output
+                ? `${it.output.replace(/\n+$/, '')}\n\n── ${result.isError ? 'failed' : 'report'} ──\n${result.content}`
                 : result.content;
             const end = { output, isError: result.isError, statText: '', statTitle: '' };
             if (Number.isFinite(stats.ms)) {
@@ -386,6 +390,11 @@ export function uiHooks(s) {
             addCompactionCard(c);
             recordChat({ k: 'compaction', c, who: 'the conversation' });
             if (s.chat === S.chat) emit('ui');
+        },
+        // Old tool results cleared (Settings → Context Engineering): a card, not counted.
+        contextEdited(c) {
+            addCompactionCard(c);
+            recordChat({ k: 'compaction', c, who: 'the conversation' });
         },
         compactFailed(e) {
             removeItem(s, compacting);

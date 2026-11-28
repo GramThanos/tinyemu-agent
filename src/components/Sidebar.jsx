@@ -19,7 +19,8 @@ function ChatRow({ c }) {
     const sub = c.kind === 'sub';
     const subs = S.chats.filter((x) => descendsFrom(x, c)).length;
     const title = sub
-        ? `Sub-agent: ${c.title}\n${c.subName || ''}, ${c.status || 'interrupted'}\nStarted ${new Date(c.created).toLocaleString()}\nRead-only: the main agent gave it its task`
+        ? `${c.debate ? 'Debater' : 'Sub-agent'}: ${c.title}\n${c.subName || ''}, ${c.status || 'interrupted'}\nStarted ${new Date(c.created).toLocaleString()}\n`
+            + (c.debate ? 'Read-only: one side of a debate the main agent started' : 'Read-only: the main agent gave it its task')
         : `${c.title}\nStarted ${new Date(c.created).toLocaleString()}` + (c.model ? `\nModel: ${c.model}` : '')
             + `\nEnvironment: ${envLabelOf(envKeyOf(c))}`
             + (subs ? `\n${subs} sub-agent${subs === 1 ? '' : 's'}` : '') + '\nDouble-click to rename';

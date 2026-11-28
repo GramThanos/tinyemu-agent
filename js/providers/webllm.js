@@ -7,6 +7,29 @@
 'use strict';
 
 import { parseToolCalls, stripThinking, toolPrompt, VisibleTextFilter } from './toolProtocol.js';
+import * as history from './history.js';
+
+/* Tool results are a user message of <tool_response> blocks, answering the calls of
+ * the reply before in order; for editing the history by turns (./history.js). */
+const isResults = (m) => m.role === 'user' && m.content.startsWith('<tool_response');
+const RESPONSE = /(<tool_response[^>]*>\n)([\s\S]*?)(\n<\/tool_response>)/g;
+const TURNS = {
+    start: 1,
+    isTurnStart: (m) => m.role === 'user' && !isResults(m),
+    calls: (m) => (m.role === 'assistant' ? parseToolCalls(m.content).calls.map((c) => ({ id: null, name: c.name || '' })) : []),
+    results(m) {
+        if (!isResults(m)) return [];
+        const parts = [];
+        let last = 0;
+        for (const x of m.content.matchAll(RESPONSE)) {
+            parts.push(m.content.slice(last, x.index + x[1].length), x[2]);
+            last = x.index + x[1].length + x[2].length;
+        }
+        parts.push(m.content.slice(last));
+        return parts.map((text, i) => (i % 2 ? { id: null, text, set(t) { parts[i] = t; m.content = parts.join(''); } } : null)).filter(Boolean);
+    },
+    withNote: (m, note) => ({ ...m, content: `${note}\n\n${m.content}` }),
+};
 
 const WEBLLM_URL = 'https://esm.run/@mlc-ai/web-llm@0.2.87';
 const CONTEXT_WINDOW = 8192;
@@ -54,16 +77,31 @@ export class WebLLMProvider {
         this.temperature = Number.isFinite(t.temperature) ? t.temperature : 0.2;
     }
 
-    /** The history as plain entries, for a compaction summary. Tool results come
-     * back as user messages of <tool_response> blocks. */
+    /** The history as plain entries, for a compaction summary, each with its turn
+     * (0-based, see ./history.js). Tool results come back as user messages of
+     * <tool_response> blocks. */
     transcript() {
-        return this.messages.slice(1).map((m) => (m.role === 'user' && m.content.startsWith('<tool_response')
-            ? { role: 'result', text: m.content }
-            : { role: m.role, text: m.content }));
+        const turns = history.turnOfEach(this.messages, TURNS);
+        return this.messages.slice(1).map((m, i) => (isResults(m)
+            ? { role: 'result', text: m.content, turn: turns[i + 1] }
+            : { role: m.role, text: m.content, turn: turns[i + 1] }));
     }
 
-    /** Keep the system prompt; replace the rest with one user message. */
-    resetHistory(text) { this.messages = [this.messages[0], { role: 'user', content: text }]; }
+    /** Keep the system prompt; replace the rest with one user message, or put it
+     * before the last `keep` turns. */
+    resetHistory(text, keep = 0) {
+        this.messages = history.keepLastTurns(this.messages, TURNS, keep, text, (t) => ({ role: 'user', content: t }));
+    }
+
+    /** Drop turns [from, to), `note` before the next one. @returns {number} turns dropped */
+    dropTurns(from, to, note) {
+        const r = history.dropTurns(this.messages, TURNS, from, to, note);
+        this.messages = r.messages;
+        return r.dropped;
+    }
+
+    /** Clear old tool results in place (history.clearToolResults). */
+    clearToolResults(opts) { return history.clearToolResults(this.messages, TURNS, opts); }
 
     /** The history less the system prompt, as plain JSON, for the page's log export. */
     exportHistory() { return { format: 'webllm', messages: structuredClone(this.messages.slice(1)) }; }

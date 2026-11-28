@@ -147,6 +147,8 @@ summary .tstat { float: right; margin-left: 8px; color: var(--muted); font-size:
 summary .tshell { color: var(--warn); }
 summary .tbtn { float: right; margin: -1px 0 0 6px; padding: 0 6px; font: 11px system-ui, sans-serif; line-height: 16px; }
 summary .tbtn.stop { color: var(--bad); }
+summary .tsubs { float: right; }
+summary .tsubs .tbtn { float: none; }
 details.failed summary .name { color: var(--bad); }
 details pre { margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px solid var(--line); font: 12px/1.4 var(--mono); }
 details pre.input { color: var(--muted); }
@@ -297,7 +299,9 @@ details pre.input { color: var(--muted); }
 .topts label { color: var(--muted) !important; align-items: center !important; }
 .sysbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .sysbar button { padding: 3px 10px; font-size: 12px; }
-#optSystem { width: 100%; min-height: 220px; resize: vertical; font: 12px/1.4 var(--mono); }
+#optSystem, #optSummaryPrompt { width: 100%; min-height: 220px; resize: vertical; font: 12px/1.4 var(--mono); }
+#setContextEng details { margin: 4px 0; }
+#setContextEng .sysbar .hint { margin: 0; align-self: center; }
 #systemVars, dl.kvs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0 0 8px; font-size: 12px; }
 #systemVars dt button { padding: 1px 6px; font: 12px var(--mono); }
 #systemVars dd, dl.kvs dd { margin: 0; align-self: center; overflow-wrap: anywhere; }

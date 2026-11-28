@@ -29,7 +29,8 @@ import { apiError, listOpenAIModels, mergeCall, OpenAICompatProvider, openAIUsag
 import {
     Agent, createDelegate, INTERRUPTED, isNetworkError, NETWORK_RETRIES, NETWORK_RETRY_MS, networkRetryDelay,
     renderPrompt, subagentPrompt, SUBAGENT_PROMPT, SYSTEM_PROMPT } from '../js/Agent.js';
-import { DELEGATE_TOOL, TODO_READ, TODO_WRITE } from '../js/tools.js';
+import { DEBATE_TOOL, DELEGATE_TOOL, END_DEBATE_TOOL, TODO_READ, TODO_WRITE } from '../js/tools.js';
+import { createDebate, debateInput } from '../js/debate.js';
 import { LinkedFolders } from '../js/LinkedFolders.js';
 import {
     expandSkillMentions, groupSkillFiles, parseFrontmatter, parseSkillFile, SkillLibrary, SKILL_TOOL, SKILLS_VOLUME,
@@ -1388,7 +1389,7 @@ await test('the agent compacts by itself before a message once the context passe
     });
     await agent.send('one');
     assert.equal(agent.used, 850);
-    assert.deepEqual(agent.contextInfo(), { used: 850, estimated: false, limit: 1000, trigger: 800, compactions: 0, last: null });
+    assert.deepEqual(agent.contextInfo(), { used: 850, estimated: false, limit: 1000, trigger: 800, compactions: 0, last: null, clears: 0, lastClear: null });
     await agent.send('two');
     assert.deepEqual(events, ['start:auto', 'done:auto:850:1']);
     // The summarizer saw the transcript, with no tools, and its usage is its own kind.
@@ -1486,10 +1487,10 @@ await test('providers render their history and reset it to one message', () => {
         { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'a.txt', is_error: false }] },
     ];
     assert.deepEqual(claude.transcript(), [
-        { role: 'user', text: 'do it' },
-        { role: 'assistant', text: 'ok' },
-        { role: 'call', text: 'bash {"command":"ls"}' },
-        { role: 'result', text: 'a.txt', isError: false },
+        { role: 'user', text: 'do it', turn: 0 },
+        { role: 'assistant', text: 'ok', turn: 0 },
+        { role: 'call', text: 'bash {"command":"ls"}', turn: 0 },
+        { role: 'result', text: 'a.txt', isError: false, turn: 0 },
     ]);
     assert.equal(claude.fork({ system: 'x', tools: [] }).contextWindow, 200000);
     claude.resetHistory('summary');
@@ -1500,7 +1501,7 @@ await test('providers render their history and reset it to one message', () => {
         { role: 'assistant', content: null, tool_calls: [{ id: '1', function: { name: 'read', arguments: '{"path":"a"}' } }] },
         { role: 'tool', tool_call_id: '1', content: 'text' });
     assert.deepEqual(oa.transcript(), [
-        { role: 'user', text: 'q' }, { role: 'call', text: 'read {"path":"a"}' }, { role: 'result', text: 'text' },
+        { role: 'user', text: 'q', turn: 0 }, { role: 'call', text: 'read {"path":"a"}', turn: 0 }, { role: 'result', text: 'text', turn: 0 },
     ]);
     assert.equal(oa.fork({ system: 'x', tools: [] }).contextWindow, 32000);
     oa.resetHistory('summary');
@@ -2500,6 +2501,71 @@ await test('the Bash tool goes to bash.js when the setting is on, and tells the 
     assert.match(r.content, /^\[The working directory is now \/workspace\/d: /);
 });
 
+await test('bash.js says what a command wrote: its flag, and the paths outside /tmp', async () => {
+    const vm = volumeVM();
+    const js = createJsBash({ vm: () => vm, mounts: MOUNTS });
+    const run = (command) => js.run({ command, shell: 'main', cwd: '/workspace', timeoutMs: 20000 });
+    let r = await run('mkdir -p w && echo hi > w/a.txt && echo x > /tmp/scratch');
+    assert.equal(r.wrote, true);
+    assert.deepEqual(r.written, ['/workspace/w', '/workspace/w/a.txt']);
+    // Reading, and writing only under /tmp or to /dev/null, changes nothing that counts.
+    r = await run('cat w/a.txt; ls; echo y > /tmp/s2; echo z > /dev/null');
+    assert.deepEqual(r.written, []);
+    r = await run('cat w/a.txt >/dev/null');
+    assert.equal(r.wrote, false);
+    // mv and rm count, a failing command's writes too, and each call reports only its own.
+    r = await run('mv w/a.txt w/b.txt && rm w/b.txt && false');
+    assert.notEqual(r.rc, 0);
+    assert.deepEqual(r.written, ['/workspace/w/a.txt', '/workspace/w/b.txt']);
+    const t = createTools(new LocalBridge(work), { cwd: '/workspace', jsBash: () => js });
+    const out = {};
+    await t.run('bash', { command: 'echo q > q.txt' }, { out });
+    assert.deepEqual([out.wrote, out.written], [true, ['/workspace/q.txt']]);
+    // The Agent hands them to toolEnd; a bash in the VM can't tell (null).
+    const seen = [];
+    const provider = scripted([
+        { stop: 'tool_use', toolCalls: [{ id: '1', name: 'bash', input: { command: 'echo r > r.txt' } }] },
+        { stop: 'end' },
+    ]);
+    await new Agent({ provider, tools: t, on: { toolEnd: (c, res, stats) => seen.push(stats.written) } }).send('go');
+    await new Agent({ provider: scripted([
+        { stop: 'tool_use', toolCalls: [{ id: '2', name: 'bash', input: { command: ':' } }] }, { stop: 'end' },
+    ]), tools, on: { toolEnd: (c, res, stats) => seen.push(stats.written) } }).send('go');
+    assert.deepEqual(seen, [['/workspace/r.txt'], null]);
+});
+
+await test('a debate in bash.js counts a command that wrote as a change, and names the files', async () => {
+    const vm = volumeVM();
+    const js = createJsBash({ vm: () => vm, mounts: MOUNTS });
+    let debate;
+    const t = createTools(new LocalBridge(work), { cwd: '/workspace', jsBash: () => js, debate: (i, c) => debate(i, c) });
+    debate = createDebate({ maxRounds: 2 });
+    const provider = forkable([], [
+        [   // A agrees at once, and again after B's change
+            { stop: 'tool_use', toolCalls: [{ id: 'a1', name: 'end_debate', input: { verdict: 'ok' } }] },
+            { stop: 'end', text: 'A1' },
+            { stop: 'tool_use', toolCalls: [{ id: 'a2', name: 'end_debate', input: { verdict: 'ok after all' } }] },
+            { stop: 'end', text: 'A2' },
+        ],
+        [   // B reads (no change), then writes with bash and agrees
+            { stop: 'tool_use', toolCalls: [
+                { id: 'b1', name: 'bash', input: { command: 'ls; echo t > /tmp/t' } },
+                { id: 'b2', name: 'bash', input: { command: 'echo fixed > fix.txt' } },
+                { id: 'b3', name: 'end_debate', input: { verdict: 'fixed' } },
+            ] },
+            { stop: 'end', text: 'B1' },
+            { stop: 'tool_use', toolCalls: [{ id: 'b4', name: 'end_debate', input: { verdict: 'still fixed' } }] },
+            { stop: 'end', text: 'B2' },
+        ],
+    ]);
+    const r = await t.run(DEBATE_TOOL, { description: 'd', topic: 'fix it', agents: [{ name: 'A', role: 'a' }, { name: 'B', role: 'b' }] }, { provider, tools: t });
+    assert.equal(r.isError, false, r.content);
+    // B's write withdrew A's agreement, so A was asked again in round 2.
+    assert.match(provider.forks[0].history[2][1], /\[B changed \/workspace\/fix\.txt; ran 2 shell commands; agreed to end the debate: fixed\.\]/);
+    assert.match(r.content, /^The debate ended in agreement in round 2 \(3 turns\)\./);
+    assert.match(r.content, /Files changed during the debate:\n\/workspace\/fix\.txt\n/);
+});
+
 await test('distroLabel names a distro and its processor', () => {
     assert.equal(distroLabel('alpine-3.20-x86', 'x86'), 'Alpine 3.20 (x86)');
     assert.equal(distroLabel('debian-13-riscv64-lite', 'riscv64'), 'Debian 13 lite (riscv64)');
@@ -2610,6 +2676,155 @@ await test('a deletion on disk spares what changed there since the scan', async 
     await links.sync();
     assert.deepEqual(wsDump(vm, '/work/proj'), { 'a.txt': 'edited', 'd/': '', 'd/new.txt': 'new' });
     assert.deepEqual(disk.dump(), { 'a.txt': 'edited', 'd/': '', 'd/new.txt': 'new' });
+});
+
+/* ---- debate ------------------------------------------------------------ */
+
+const debateCall = {
+    description: 'fix and review', topic: 'Make d1.txt say hi.',
+    agents: [{ name: 'Fixer', role: 'fix it' }, { name: 'Reviewer', role: 'review it' }],
+};
+let debateSaves = [];
+
+await test('a debate: agents take turns, see only statements and changed files, and end once all agree', async () => {
+    let debate;
+    const t = createTools(new LocalBridge(work), { cwd: rootSh, debate: (i, c) => debate(i, c), delegate: async () => 'x', ask: async () => ({}) });
+    debate = createDebate({ system: () => 'BASE', save: (s) => debateSaves.push(s) });
+    assert.ok(t.defs.some((d) => d.name === DEBATE_TOOL));
+    const progress = [];
+    const provider = forkable([
+        { stop: 'tool_use', toolCalls: [{ id: 'd', name: 'debate', input: debateCall }] },
+        { stop: 'end' },
+    ], [
+        [   // Fixer
+            { stop: 'tool_use', toolCalls: [
+                { id: 'w', name: 'write', input: { path: 'd1.txt', content: 'hi\n' } },
+                { id: 'e', name: 'end_debate', input: { verdict: 'd1.txt says hi.' } },
+            ] },
+            { stop: 'end', text: 'Wrote d1.txt.' },
+        ],
+        [   // Reviewer: a loosely written name still reaches end_debate.
+            { stop: 'tool_use', toolCalls: [
+                { id: 'r', name: 'read', input: { path: 'd1.txt' } },
+                { id: 'e2', name: 'EndDebate', input: { verdict: 'Checked: it says hi.' } },
+            ] },
+            { stop: 'end', text: 'Looks right.' },
+        ],
+    ]);
+    const r = await new Agent({ provider, tools: t, on: { toolOutput: (_, s) => progress.push(s) } }).send('go');
+    assert.equal(r.stop, 'end');
+    const [fixer, reviewer] = provider.forks;
+    assert.equal(fixer.system, 'BASE\n\nYou are Fixer in this debate. Your role: fix it\n\nThe other agents:\n- Reviewer: review it');
+    assert.ok(fixer.defs.includes(END_DEBATE_TOOL) && fixer.defs.includes('write'));
+    for (const n of [ASK_TOOL, DEBATE_TOOL]) assert.equal(fixer.defs.includes(n), false, n);
+    assert.match(fixer.history[0][1], /Topic:\nMake d1\.txt say hi\.[\s\S]*You are Fixer\.[\s\S]*Round 1 of 6: your turn\./);
+    // The reviewer sees the fixer's statement and the file it changed, not its calls.
+    const told = reviewer.history[0][1];
+    assert.match(told, /── Fixer, round 1 ──\nWrote d1\.txt\.\n\[Fixer changed \S*\/d1\.txt; agreed to end the debate: d1\.txt says hi\.\]/);
+    assert.equal(told.includes('"content"') || told.includes('hi\\n'), false);
+    assert.match(told, /Agreed to end: Fixer\./);
+    assert.match(reviewer.history[1][1][0].content, /1\thi/);
+    assert.match(reviewer.history[1][1][1].content, /^Recorded: you agree/);
+    const result = provider.history[1][1][0];
+    assert.equal(result.isError, false);
+    assert.match(result.content, /^The debate ended in agreement in round 1 \(2 turns\)\./);
+    assert.match(result.content, /- Fixer: d1\.txt says hi\.\n- Reviewer: Checked: it says hi\./);
+    assert.match(result.content, /Files changed during the debate:\n\S*\/d1\.txt\n/);
+    assert.match(result.content, /### Fixer\nWrote d1\.txt\.\n\n### Reviewer\nLooks right\.$/);
+    const text = progress.join('');
+    assert.match(text, /── Fixer · round 1 of 6 ──\n▸ write d1\.txt\n▸ end_debate d1\.txt says hi\.\nWrote d1\.txt\.\n✓ Fixer agrees to end/);
+    assert.match(text, /── Reviewer · round 1 of 6 ──/);
+    // Saved before and after each turn; nothing left to resume once it ended.
+    assert.ok(debateSaves.some((s) => s?.speaking === 1));
+    assert.equal(debateSaves.at(-1), null);
+});
+
+await test('a debate: a change withdraws the others\' agreement, a turn without end_debate one\'s own; the rounds run out', async () => {
+    let debate;
+    const t = createTools(new LocalBridge(work), { cwd: rootSh, debate: (i, c) => debate(i, c) });
+    debate = createDebate({ maxRounds: () => 2 });
+    const provider = forkable([], [
+        [   // A: agrees, then (after B's change) doesn't
+            { stop: 'tool_use', toolCalls: [{ id: 'a1', name: 'end_debate', input: { verdict: 'fine' } }] },
+            { stop: 'end', text: 'A1' },
+            { stop: 'end', text: 'A2: not convinced' },
+        ],
+        [   // B: changes a file and agrees, then agrees again
+            { stop: 'tool_use', toolCalls: [
+                { id: 'b1', name: 'edit', input: { path: 'a.txt', old_string: 'gamma', new_string: 'GAMMA' } },
+                { id: 'b2', name: 'end_debate', input: { verdict: 'fixed gamma' } },
+            ] },
+            { stop: 'end', text: 'B1' },
+            { stop: 'tool_use', toolCalls: [{ id: 'b3', name: 'end_debate', input: { verdict: 'still fine' } }] },
+            { stop: 'end', text: 'B2' },
+        ],
+    ]);
+    const r = await t.run(DEBATE_TOOL, { ...debateCall, agents: [{ name: 'A', role: 'a' }, { name: 'B', role: 'b' }], max_rounds: 5 }, { provider, tools: t });
+    writeFileSync(join(root, 'a.txt'), 'alpha\nbeta\ngamma\n');
+    assert.equal(r.isError, false, r.content);
+    const [a] = provider.forks;
+    // A's second turn: B changed a.txt after A agreed, so A is asked again.
+    assert.match(a.history[2][1], /\[B changed \S*\/a\.txt; agreed to end the debate: fixed gamma\.\][\s\S]*Round 2 of 2: your turn\. Agreed to end: B\./);
+    assert.match(r.content, /^The debate ended without agreement: its 2 rounds ran out \(4 turns\)\. Agreed to end: B; not: A\./);
+    assert.match(r.content, /- A: \(no verdict\)\n- B: still fine/);
+    assert.match(r.content, /### A\nA2: not convinced/);
+});
+
+await test('a debate checks its input, is the main agent\'s only, and is never given to sub-agents', async () => {
+    let debate;
+    let delegate;
+    const t = createTools(new LocalBridge(work), { cwd: rootSh, debate: (i, c) => debate(i, c), delegate: (i, c) => delegate(i, c) });
+    debate = createDebate({});
+    delegate = createDelegate({ tools: t });
+    const p = forkable([], [[{ stop: 'end', text: 'report' }]]);
+    const bad = async (input, re) => {
+        const r = await t.run(DEBATE_TOOL, input, { provider: p });
+        assert.equal(r.isError, true);
+        assert.match(r.content, re);
+    };
+    await bad({ ...debateCall, agents: [{ name: 'A', role: 'a' }] }, /2 to 6 agents; "agents" has 1/);
+    await bad({ ...debateCall, agents: [{ name: 'A', role: 'a' }, { name: 'a', role: 'b' }] }, /Two agents are called a/);
+    await bad({ ...debateCall, agents: [{ name: 'A', role: 'a' }, { name: 'B' }] }, /missing|needs a "role"/);
+    await bad({ ...debateCall, agents: [{ name: 'A/B', role: 'a' }, { name: 'B', role: 'b' }] }, /name must be/);
+    await bad({ ...debateCall, topic: '  ' }, /Give the "topic"/);
+    await bad({ ...debateCall, max_rounds: 0 }, /max_rounds/);
+    await bad(debateCall, /needs the caller's tools|cannot start a debate/);
+    assert.deepEqual(debateInput({ ...debateCall, max_rounds: 99 }, 3).maxRounds, 3);
+    // A sub-agent can't start one, and isn't offered it.
+    const r = await t.run(DEBATE_TOOL, debateCall, { provider: p, tools: t, delegation: { depth: 1 } });
+    assert.match(r.content, /Only the main agent can start a debate/);
+    await t.run(DELEGATE_TOOL, { description: 'x', prompt: 'y' }, { provider: p, tools: t });
+    assert.equal(p.forks[0].defs.includes(DEBATE_TOOL), false);
+    assert.equal(p.forks[0].defs.includes(DELEGATE_TOOL), true);
+});
+
+await test('a debate carries on from its saved state after a reload', async () => {
+    // After the fixer's turn (it agreed), before the reviewer's.
+    const state = structuredClone(debateSaves.find((s) => s && s.turns === 1 && s.speaking === null && s.next === 1));
+    assert.ok(state);
+    let debate;
+    const t = createTools(new LocalBridge(work), { cwd: rootSh, debate: (i, c) => debate(i, c) });
+    const views = [];
+    debate = createDebate({ view: (info) => { views.push(info); return { state: { chatId: `c${info.index}` } }; } });
+    const p = forkable([], [[{ stop: 'tool_use', toolCalls: [{ id: 'v', name: 'end_debate', input: { verdict: 'agreed' } }] }, { stop: 'end', text: 'Fine.' }]]);
+    const fixer = scripted([]);
+    const out = await debate.resume(debateCall, { provider: p, tools: t, callId: 'd' }, { state, providers: [fixer, null] });
+    assert.match(out, /^The debate ended in agreement in round 1 \(2 turns\)\./);
+    // Only the reviewer was forked; it got the topic and what the fixer said.
+    assert.equal(p.forks.length, 1);
+    assert.match(p.forks[0].history[0][1], /Topic:[\s\S]*── Fixer, round 1 ──\nWrote d1\.txt\./);
+    assert.deepEqual(views.map((v) => v.resume), [null, null]);
+});
+
+await test('a view\'s own tools are offered and run whatever its policy says', async () => {
+    const own = [{ def: { name: 'mine_here', description: 'x', input_schema: { type: 'object', properties: { v: { type: 'string' } }, required: ['v'] } }, run: ({ v }) => `got ${v}` }];
+    const v = tools.withPolicy(() => false).withOwn(own);
+    assert.deepEqual(v.defs.map((d) => d.name), ['mine_here']);
+    assert.deepEqual(await v.run('MineHere', { v: '1' }), { content: 'got 1', isError: false });
+    assert.match((await v.run('mine_here', {})).content, /missing required parameter "v"/);
+    assert.equal(v.forShell('other').defs.length, 1);
+    assert.equal(v.without('mine_here').defs.length, 0);
+    assert.equal(tools.defs.some((d) => d.name === 'mine_here'), false);
 });
 
 rmSync(base, { recursive: true, force: true });

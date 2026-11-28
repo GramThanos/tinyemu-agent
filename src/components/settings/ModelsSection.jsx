@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { listModels, MODEL_LIMITS, PROVIDER_TYPES, providerShape, typeOf } from '../../../js/providerStore.js';
+import { addModel, applyListing, canAddModels, listModels, MODEL_LIMITS, removeModel, PROVIDER_TYPES, providerShape, typeOf } from '../../../js/providerStore.js';
 import { hasWebGPU } from '../../../js/providers/webllm.js';
 import { S, short } from '../../app/state.js';
 import { connections, localBaseURL, saveProviders, setModelSettings } from '../../app/models.js';
@@ -74,6 +74,7 @@ function ProviderCard({ p, focus }) {
     const [filter, setFilter] = useState('');
     const [status, setStatus] = useState(null);   // the listing's state, else the count
     const [busy, setBusy] = useState(false);
+    const [newId, setNewId] = useState('');   // a model id to add, one the listing lacks
     const first = useRef(null);
     useEffect(() => { if (focus) first.current?.focus(); }, [focus]);
     const remove = () => {
@@ -94,10 +95,8 @@ function ProviderCard({ p, focus }) {
             try { claudeBaseURL = localBaseURL(); } catch { /* none */ }
             const listed = await listModels(p, { signal: ctl.signal, claudeBaseURL });
             if (ctl.signal.aborted) return;
-            p.models = listed;
-            // Models no longer listed stop being offered.
-            p.enabled = p.enabled.filter((id) => listed.some((m) => m.id === id));
-            setStatus(listed.length ? `${p.enabled.length} of ${listed.length} offered: tick the ones chats should offer` : 'no chat models listed');
+            applyListing(p, listed);
+            setStatus(listed.length ? `${p.enabled.length} of ${p.models.length} offered: tick the ones chats should offer` : 'no chat models listed');
             connections.forget(p.id);
             save();
         } catch (e) {
@@ -111,6 +110,14 @@ function ProviderCard({ p, focus }) {
             if (listing.get(p.id) === ctl) listing.delete(p.id);
             setBusy(false);
         }
+    };
+    const add = () => {
+        const id = newId.trim();
+        const why = addModel(p, id);
+        if (why) { setStatus(`Could not add it: ${why}.`); return; }
+        setStatus(`${id} added and offered`);
+        setNewId('');
+        save();
     };
     const q = filter.trim().toLowerCase();
     const shown = p.models.filter((m) => !q || `${m.id} ${m.label}`.toLowerCase().includes(q));
@@ -133,9 +140,16 @@ function ProviderCard({ p, focus }) {
             </div>
             <div className="row">
                 <button type="button" disabled={busy} onMouseDown={(e) => e.currentTarget.focus()} onClick={list}>{t.kind === 'webllm' ? 'Models' : 'List models'}</button>
-                <span className="pnote">{status || (p.models.length ? `${p.enabled.length} of ${p.models.length} offered` : 'press List models')}</span>
+                <span className="pnote">{status || (p.models.length ? `${p.enabled.length} of ${p.models.length} offered` : 'press List models, or add one by its id')}</span>
                 {p.models.length >= 12 && <input placeholder="filter" size={14} value={filter} onChange={(e) => setFilter(e.target.value)} />}
             </div>
+            {canAddModels(p) && (
+                <form className="row" onSubmit={(e) => { e.preventDefault(); add(); }}>
+                    <input placeholder="a model id the list doesn't have" aria-label={`Model id to add to ${p.label}`} size={30}
+                        spellCheck={false} autoComplete="off" value={newId} onChange={(e) => setNewId(e.target.value)} />
+                    <button type="submit" disabled={!newId.trim()}>Add model</button>
+                </form>
+            )}
             {p.models.length > 0 && (
                 <div className="models">
                     {shown.map((m) => {
@@ -153,11 +167,13 @@ function ProviderCard({ p, focus }) {
                                     {own?.label || m.label}{' '}
                                     <small>{[own?.label || m.label !== m.id ? m.id : '', ctx ? `${short(ctx)} context` : '',
                                         own?.maxOutput ? `${short(own.maxOutput)} out` : '', Number.isFinite(own?.temperature) ? `temp ${own.temperature}` : '',
-                                        own ? 'your settings' : ''].filter(Boolean).join(' · ')}</small>
+                                        own ? 'your settings' : '', m.added ? 'added by you' : ''].filter(Boolean).join(' · ')}</small>
                                 </label>
                                 <button type="button" className={`mset${own ? ' on' : ''}`} aria-expanded={editing === m.id}
                                     title={`This model's own settings: name, context window, response size${t.kind !== 'claude' ? ', temperature' : ''}`}
                                     aria-label={`Settings of ${m.id}`} onClick={() => setEditing(editing === m.id ? null : m.id)}>⚙</button>
+                                {m.added && <button type="button" className="mset" title="Remove this model you added" aria-label={`Remove ${m.id}`}
+                                    onClick={() => { removeModel(p, m.id); if (editing === m.id) setEditing(null); setStatus(null); save(); }}>✕</button>}
                             </div>,
                             editing === m.id && <ModelSettings key={`${m.id}-set`} p={p} m={m} kind={t.kind} onClose={() => setEditing(null)} />,
                         ];

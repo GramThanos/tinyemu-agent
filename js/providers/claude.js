@@ -9,6 +9,27 @@
 
 
 import { parseRateLimits } from '../figures.js';
+import * as history from './history.js';
+
+/* Claude's messages, for editing the history by turns (./history.js). A user
+ * message with tool results is not a turn's start, even when a message the user
+ * sent meanwhile rides along in it. */
+const resultText = (c) => (typeof c === 'string' ? c
+    : Array.isArray(c) ? c.map((b) => (b?.type === 'text' ? b.text : JSON.stringify(b))).join('\n') : JSON.stringify(c ?? ''));
+const TURNS = {
+    start: 0,
+    isTurnStart: (m) => m.role === 'user' && (typeof m.content === 'string' || !m.content.some((b) => b.type === 'tool_result')),
+    calls: (m) => (m.role === 'assistant' && Array.isArray(m.content)
+        ? m.content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name })) : []),
+    results: (m) => (m.role === 'user' && Array.isArray(m.content)
+        ? m.content.filter((b) => b.type === 'tool_result')
+            .map((b) => ({ id: b.tool_use_id, text: resultText(b.content), set(t) { b.content = t; } }))
+        : []),
+    withNote: (m, note) => (typeof m.content === 'string'
+        ? { ...m, content: `${note}\n\n${m.content}` }
+        : { ...m, content: [{ type: 'text', text: note }, ...m.content] }),
+};
+const userMessage = (text) => ({ role: 'user', content: text });
 const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk@1.3.0';
 const MAX_JSON_RETRIES = 2;
 
@@ -115,26 +136,37 @@ export class ClaudeProvider {
         return p;
     }
 
-    /** The history as plain entries, for a compaction summary. Thinking is left out. */
+    /** The history as plain entries, for a compaction summary, each with its turn
+     * (0-based, see ./history.js). Thinking is left out. */
     transcript() {
         const out = [];
-        for (const m of this.messages) {
-            if (typeof m.content === 'string') { out.push({ role: m.role, text: m.content }); continue; }
+        const turns = history.turnOfEach(this.messages, TURNS);
+        this.messages.forEach((m, i) => {
+            const turn = turns[i];
+            if (typeof m.content === 'string') { out.push({ role: m.role, text: m.content, turn }); return; }
             for (const b of m.content) {
-                if (b.type === 'text' && b.text) out.push({ role: m.role, text: b.text });
-                else if (b.type === 'tool_use') out.push({ role: 'call', text: `${b.name} ${JSON.stringify(b.input)}` });
-                else if (b.type === 'tool_result') {
-                    const text = typeof b.content === 'string' ? b.content : JSON.stringify(b.content);
-                    out.push({ role: 'result', text, isError: !!b.is_error });
-                }
+                if (b.type === 'text' && b.text) out.push({ role: m.role, text: b.text, turn });
+                else if (b.type === 'tool_use') out.push({ role: 'call', text: `${b.name} ${JSON.stringify(b.input)}`, turn });
+                else if (b.type === 'tool_result') out.push({ role: 'result', text: resultText(b.content), isError: !!b.is_error, turn });
             }
-        }
+        });
         return out;
     }
 
-    /** Replace the history with one user message: a new conversation, so no
-     * earlier thinking block is edited (the API checks that). */
-    resetHistory(text) { this.messages = [{ role: 'user', content: text }]; }
+    /** Replace the history with one user message, or put it before the last `keep`
+     * turns. Without kept turns it is a new conversation, so no earlier thinking
+     * block is edited (the API checks that); kept turns go back as they were. */
+    resetHistory(text, keep = 0) { this.messages = history.keepLastTurns(this.messages, TURNS, keep, text, userMessage); }
+
+    /** Drop turns [from, to), `note` before the next one. @returns {number} turns dropped */
+    dropTurns(from, to, note) {
+        const r = history.dropTurns(this.messages, TURNS, from, to, note);
+        this.messages = r.messages;
+        return r.dropped;
+    }
+
+    /** Clear old tool results in place (history.clearToolResults). */
+    clearToolResults(opts) { return history.clearToolResults(this.messages, TURNS, opts); }
 
     /** The history as plain JSON, for the page's log export. */
     exportHistory() { return { format: 'claude', messages: structuredClone(this.messages) }; }

@@ -9,6 +9,8 @@
  * `models` is what the provider's own API listed last ([{ id, label,
  * contextWindow }]), and `enabled` the ids of those the user picked to offer
  * in the chats' model menu. Nothing is hard-coded: the lists come from the APIs.
+ * A model the user added by its id (`added: true`) is one the listing doesn't have
+ * (a new, hidden or fine-tuned one): listing again keeps it.
  * `modelSettings` is the user's own per model, by id, over what was listed: { label,
  * contextWindow, maxOutput, temperature } (Settings → Models' ⚙), kept when the
  * list is fetched again.
@@ -86,9 +88,45 @@ export function modelTuning(cfg, modelId) {
     };
 }
 
-const modelShape = (m) => (m && typeof m.id === 'string'
-    ? { id: m.id, label: typeof m.label === 'string' ? m.label : m.id, contextWindow: Number.isInteger(m.contextWindow) ? m.contextWindow : null }
+const modelShape = (m) => (m && typeof m.id === 'string' && m.id.trim()
+    ? { id: m.id, label: typeof m.label === 'string' ? m.label : m.id, contextWindow: Number.isInteger(m.contextWindow) ? m.contextWindow : null,
+        ...(m.added === true ? { added: true } : {}) }
     : null);
+
+/** Whether a provider takes models by id beyond its listing (an in-browser model needs a build of its own). */
+export const canAddModels = (cfg) => !!typeOf(cfg) && typeOf(cfg).kind !== 'webllm';
+
+/**
+ * Add a model the listing doesn't show, by its id, and offer it.
+ * @returns {string|null} why it wasn't added, or null
+ */
+export function addModel(cfg, id) {
+    id = String(id ?? '').trim();
+    if (!canAddModels(cfg)) return 'this provider offers only its own models';
+    if (!id) return 'enter the model\'s id';
+    if (id.length > 200 || /\s/.test(id)) return 'a model id has no spaces';
+    if (!cfg.models.some((m) => m.id === id)) cfg.models.push({ id, label: id, contextWindow: null, added: true });
+    if (!cfg.enabled.includes(id)) cfg.enabled.push(id);
+    return null;
+}
+
+/** Forget a model the user added, and stop offering it; listed ones stay. */
+export function removeModel(cfg, id) {
+    if (!cfg.models.some((m) => m.id === id && m.added)) return false;
+    cfg.models = cfg.models.filter((m) => m.id !== id);
+    cfg.enabled = cfg.enabled.filter((x) => x !== id);
+    return true;
+}
+
+/**
+ * A new listing in place of the old: the user's added models stay (after the listed
+ * ones) unless the listing now has them; models no longer there stop being offered.
+ */
+export function applyListing(cfg, listed) {
+    const ids = new Set(listed.map((m) => m.id));
+    cfg.models = [...listed, ...cfg.models.filter((m) => m.added && !ids.has(m.id))];
+    cfg.enabled = cfg.enabled.filter((id) => cfg.models.some((m) => m.id === id));
+}
 
 export function providerShape(p) {
     const t = typeOf(p);

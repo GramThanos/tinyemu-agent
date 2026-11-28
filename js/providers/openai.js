@@ -23,6 +23,19 @@
 'use strict';
 
 import { parseRateLimits } from '../figures.js';
+import * as history from './history.js';
+
+/* The messages after the system one, for editing the history by turns (./history.js). */
+const TURNS = {
+    start: 1,
+    isTurnStart: (m) => m.role === 'user',
+    calls: (m) => (m.role === 'assistant' ? (m.tool_calls || []).map((c) => ({ id: c.id, name: c.function?.name || '' })) : []),
+    results: (m) => (m.role === 'tool'
+        ? [{ id: m.tool_call_id, text: String(m.content ?? ''), set(t) { m.content = t; } }] : []),
+    withNote: (m, note) => ({
+        ...m, content: typeof m.content === 'string' ? `${note}\n\n${m.content}` : [{ type: 'text', text: note }, ...(m.content || [])],
+    }),
+};
 
 /* Providers offered by name. Every one of them must allow a page to call it
  * (CORS). `url` presets are servers on this computer: their URL is a
@@ -295,19 +308,36 @@ export class OpenAICompatProvider {
         }).withTuning(this.tuning);
     }
 
-    /** The history as plain entries, for a compaction summary. */
+    /** The history as plain entries, for a compaction summary, each with its turn
+     * (0-based, see ./history.js). */
     transcript() {
         const out = [];
-        for (const m of this.messages.slice(1)) {
-            if (m.role === 'tool') { out.push({ role: 'result', text: String(m.content ?? '') }); continue; }
-            if (typeof m.content === 'string' && m.content) out.push({ role: m.role, text: m.content });
-            for (const c of m.tool_calls || []) out.push({ role: 'call', text: `${c.function?.name} ${c.function?.arguments || ''}` });
-        }
+        const turns = history.turnOfEach(this.messages, TURNS);
+        this.messages.forEach((m, i) => {
+            if (i === 0) return;
+            const turn = turns[i];
+            if (m.role === 'tool') { out.push({ role: 'result', text: String(m.content ?? ''), turn }); return; }
+            if (typeof m.content === 'string' && m.content) out.push({ role: m.role, text: m.content, turn });
+            for (const c of m.tool_calls || []) out.push({ role: 'call', text: `${c.function?.name} ${c.function?.arguments || ''}`, turn });
+        });
         return out;
     }
 
-    /** Keep the system prompt; replace the rest with one user message. */
-    resetHistory(text) { this.messages = [this.messages[0], { role: 'user', content: text }]; }
+    /** Keep the system prompt; replace the rest with one user message, or put it
+     * before the last `keep` turns. */
+    resetHistory(text, keep = 0) {
+        this.messages = history.keepLastTurns(this.messages, TURNS, keep, text, (t) => ({ role: 'user', content: t }));
+    }
+
+    /** Drop turns [from, to), `note` before the next one. @returns {number} turns dropped */
+    dropTurns(from, to, note) {
+        const r = history.dropTurns(this.messages, TURNS, from, to, note);
+        this.messages = r.messages;
+        return r.dropped;
+    }
+
+    /** Clear old tool results in place (history.clearToolResults). */
+    clearToolResults(opts) { return history.clearToolResults(this.messages, TURNS, opts); }
 
     /** The history less the system prompt, as plain JSON, for the page's log export. */
     exportHistory() { return { format: 'openai', messages: structuredClone(this.messages.slice(1)) }; }

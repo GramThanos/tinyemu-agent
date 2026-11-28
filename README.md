@@ -6,7 +6,8 @@ or a Linux VM, TinyEMU's x86 or RISC-V emulator compiled to WebAssembly. Chats a
 grouped into **projects**, each with its own files. The model gets six tools (`read`,
 `edit`, `write`, `glob`, `grep` and `bash`), and they all act in the chat's environment, plus a
 `skill` tool for any [skills](#skills) you import, a `delegate` tool that hands a task
-to a sub-agent, `ask_user`, with which it asks you questions, and a to-do list
+to a sub-agent, a `debate` tool in which agents take turns on a topic until they
+agree, `ask_user`, with which it asks you questions, and a to-do list
 (`todo_write`, `todo_read`). You can turn any of
 them off in [Settings](#settings).
 Nothing runs on a server except a static file server. The site, built from these
@@ -135,6 +136,11 @@ anything. A reply over 100,000 characters shows as plain text.
   main chat; open, the chat that delegated takes its place). Chats of sub-agents that
   failed or were stopped stay, and so does the chat of one whose own sub-agents' chat
   stayed.
+- **Debaters' chats:** each agent of a debate (see [Tools](#tools), debate) gets a chat
+  like a sub-agent's, **↳ the debate: its name**, which shows every message its turns
+  started with (the topic, then what the others said) and its own work. The debate
+  card has a button per agent, in speaking order; **Stop** in any of them stops the
+  whole debate.
 - **ⓘ**, at the top, shows the open chat's usage, then its figures:
   - **Usage:** the tokens and requests so far (sub-agents and compaction summaries
     included), the time spent waiting on the model (API time) and working, the
@@ -181,7 +187,9 @@ anything. A reply over 100,000 characters shows as plain text.
 - **After a reload in the middle of a turn,** the page asks whether to carry on.
   **Resume** carries each chat on with its own model and environment, and each
   interrupted sub-agent from its saved conversation; when it reports, the main agent
-  gets the report as its delegate result and goes on. Commands that were running are
+  gets the report as its delegate result and goes on. A debate carries on from the
+  turn it was in, each agent from its saved conversation (one whose conversation
+  wasn't kept starts again from the topic). Commands that were running are
   not run again: the agent is told they were cut off. **Leave it stopped** marks them
   interrupted, and the chat waits for your next message.
 
@@ -319,6 +327,10 @@ Models come from **providers** you set up in **Settings → Models**:
   Models that can't chat, such as embedding, speech and image models, are left out.
   Tick the ones the chats should offer; a long list has a filter. In-browser models
   are all offered when you add that provider.
+- **Add model** takes a model id the list doesn't have (a new, preview or fine-tuned
+  model, or a server that lists none) and offers it. Listing again keeps it, marked
+  *added by you*, until the provider lists it itself; its **✕** removes it. It isn't
+  offered for in-browser models, which need a build of their own.
 - **A model's own settings:** the **⚙** after a model opens its settings, over what the
   provider says. Each one empty leaves it to the provider:
   - **Name**, shown in the model menu and the chip;
@@ -743,6 +755,28 @@ All the tool calls in one model message run at the same time.
   run at the same time, up to 4 at once (both numbers are set in Settings, next to
   delegate); the rest wait their turn, and their cards say so. With an in-browser model
   they take turns anyway, since it answers one at a time.
+- **debate** runs a debate on a topic: 2 to 6 agents, named by the model, each with a
+  role (say, a Fixer that makes a change and a Reviewer that checks it). They speak
+  round robin, in the order given, each in its own shell, with the same model and
+  the same tools as a sub-agent, in the Debater mode (Settings → Modes), plus
+  `end_debate`. In its turn an agent works with its tools and ends with a statement.
+  The others get only that statement, the files it changed, how many commands it
+  ran, and whether it agreed to end, never its tool calls; its conversation carries
+  over from turn to turn. An agent agrees by calling `end_debate` with its verdict.
+  A turn without that call withdraws its agreement, and a turn that changed a file
+  withdraws everyone else's, since they haven't seen the change: the debate ends when
+  every agent agrees. A file counts as changed when edit or write changed it, or, in
+  bash.js, when a bash command wrote, moved or deleted it (outside `/tmp`; a command
+  that failed counts too). In a VM a bash command's changes can't be told from a
+  command that only looks (running the tests), so there they don't count, and the
+  agents are told to change files with edit and write.
+  It ends without agreement after 6 rounds (a round: each agent speaks once; the
+  model can ask for fewer, and Settings, next to debate, sets the most). The result
+  is how it ended, each agent's verdict, the files changed, and each one's last
+  statement. Each turn takes at most the sub-agents' steps; one that ends without a
+  statement is asked for one, up to twice. The whole debate takes one of the
+  sub-agents' places. Only the main agent has debate: sub-agents and debaters never
+  get it. It is off in the Plan mode.
 - **ask_user** asks you one or more questions with suggested answers and waits for
   yours (see [Using the page](#using-the-page)). Only the main agent has it.
 - **todo_write** and **todo_read** keep the agent's to-do list for its task: todo_write
@@ -781,24 +815,29 @@ All the tool calls in one model message run at the same time.
 A **mode** is how the agent works in a chat: its system prompt and its tools. The
 **mode** chip in the message box picks one for the chat (it starts in the mode of the
 chat you were in); a change applies from your next message, in the same conversation,
-and the chat notes it. Three are built in:
+and the chat notes it. Four are built in:
 
 | Mode | What it does | Its tools |
 |------|--------------|-----------|
 | Build | Does the work: reads, changes and runs things. The default | As in Settings → Tools |
-| Plan | Looks around and writes a plan; changes nothing | No edit, write or delegate |
-| Sub-agent | What delegate's sub-agents work in; never in the mode menu | No delegate or ask_user |
+| Plan | Looks around and writes a plan; changes nothing | No edit, write, delegate or debate |
+| Sub-agent | What delegate's sub-agents work in; never in the mode menu | No delegate, debate or ask_user |
+| Debater | What a debate's agents work in; never in the mode menu | No delegate, debate or ask_user; always end_debate |
+
+A Plan mode you saved before the debate tool existed gets it off as well.
 
 **Settings → Modes** edits them and adds your own (**+ New mode**, which starts from
 Build's prompt). For each mode:
 - its **name** and a **description** (shown in the mode menu);
 - whether the **mode menu offers it**: untick to hide a mode you don't want next to
-  the message box (the Sub-agent mode never is);
+  the message box (the Sub-agent and Debater modes never are);
 - its **system prompt**, with variables (below) and a preview of the prompt as the
-  open chat would get it;
+  open chat would get it (a debater's prompt then goes on with who it is, its role
+  and the others');
 - its **tools**: each one "as in Tools" (Settings → Tools decides), on, or off,
-  whatever Settings → Tools says. Sub-agents never get ask_user, whatever their mode
-  says; delegate is off in the Sub-agent mode as it ships, and can be turned on.
+  whatever Settings → Tools says. Sub-agents and debaters never get ask_user or
+  debate, whatever their mode says; delegate is off in the Sub-agent and Debater modes
+  as they ship, and can be turned on.
 
 **Save** keeps the changes, **Revert** drops them, **Reset to default** puts a built-in
 mode back as it ships, and **Delete mode** removes one of yours (its chats go back to
@@ -824,7 +863,9 @@ chat; clicking one inserts it at the cursor.
   on, in the same conversation, and sub-agents don't get it either; a tool a mode
   turns on or off says so. Under bash, its default timeout and how many of a command's
   last output lines the model gets; under delegate, how many
-  sub-agents run at once (0 for no limit) and how many steps each may take.
+  sub-agents run at once (0 for no limit; a debate counts as one) and how many steps
+  each may take (a debater: in each turn); under debate, how many rounds a debate
+  may take at most.
 - **Skills:** the skill library, for every project (see [Skills](#skills)). What an
   import or a deletion did shows under its bar.
 - **Integrations:** MCP servers (see [Integrations](#integrations-mcp-servers)).
@@ -852,9 +893,12 @@ chat; clicking one inserts it at the cursor.
       Saver's "Always keep these sites active", Energy Saver) and Edge (sleeping
       tabs), Firefox's `browser.tabs.unloadOnLowMemory`, and keeping the window in
       view.
-- **Context:** automatic compaction on or off and its threshold, the context window
-  if the model doesn't report it, and the open chat's context figures (see
-  [Context and compaction](#context-and-compaction)).
+- **Context:** the context window if the model doesn't report it, and the open
+  chat's context figures (see [Context and compaction](#context-and-compaction)).
+- **Context Engineering:** how the agent manages its context: presets, clearing old
+  tool results, summarizing or trimming, the summarizer's prompt, a scratchpad, a
+  project memory file, and what survives a summary (see
+  [Context engineering](#context-engineering)).
 - **Data:** what the page keeps, and deleting it (see [Data](#data)).
 
 The settings are kept in this browser.
@@ -912,7 +956,9 @@ sub-agents'), and the last one's size before and after.
 - **Automatically**, when the context passes the threshold (80% by default): before
   your next message, or between the steps of a long task, which then goes on. The
   threshold leaves room for a reply as well: for Claude, 80% of the window less the
-  64k a reply may use (at most half the window).
+  64k a reply may use (at most half the window). Settings → Context Engineering can
+  make it drop old exchanges instead of summarizing, keep the latest exchanges as they
+  were, or turn it off.
 - **When the model says the conversation is too long**: the page compacts and sends
   the request again, once.
 - **By hand**, with **Compact** (not while the agent is working).
@@ -929,6 +975,66 @@ llama.cpp servers; in-browser models have 8192. When it is unknown (Gemini and O
 among them), the page assumes 128,000 tokens and says so; set the right number in
 Settings → Context. A value there overrides the model's for every conversation,
 except a model whose own setting gives one (Settings → Models, its ⚙).
+
+### Context engineering
+
+**Settings → Context Engineering** chooses how the agent keeps its context useful as a
+task grows, in the four groups the literature uses (LangChain's
+[Context engineering for agents](https://www.langchain.com/blog/context-engineering-for-agents),
+Anthropic's [Effective context engineering for AI agents](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
+Changes apply at the agent's next check (before a message and between steps), also in
+a running turn.
+
+**Presets** set everything at once; changing anything after shows Custom. A preset
+leaves your summarizer prompt and memory file path alone.
+- **Balanced** (the default): summarize at 80% of the window, nothing else.
+- **Long tasks:** clear old tool results from 50% (keeping the latest 5), summarize at
+  90% keeping the last 2 exchanges and your first message, and a scratchpad.
+- **Small window** (in-browser and local models): clear old tool results from 40%
+  (keeping 2, from 400 characters), and at 70% drop the oldest exchanges, keeping 2.
+- **Project memory:** Balanced plus the memory file, a scratchpad and your first
+  message kept.
+- **Manual:** nothing happens by itself; use **Compact** in the chat's header.
+
+**Compress: keep only what is needed.**
+- **Clear old tool results** (observation masking), off by default: once the context
+  reaches a share of the window (60%), the output of old tool calls is replaced by a
+  short note saying how much was cleared; the calls themselves stay, so the model
+  knows what it did and can run one again. It keeps the latest results (3), clears
+  only results of at least 1000 characters, and never clears ask_user, the to-do
+  tools, skill, delegate and scratchpad. No extra request. The chat shows a line for
+  each clearing.
+- **When the context reaches the threshold**, either **summarize** (compaction, above),
+  optionally keeping the last exchanges as they were (an exchange is one of your
+  messages and all the agent did for it; fewer are kept when they would take more than
+  half the room), or **drop the oldest exchanges**, keeping the last few: a sliding
+  window, with no extra request, but what is dropped is gone. A summary at the start
+  stays, and when nothing can be dropped (one long exchange) it summarizes instead.
+- **The summarizer's instructions** can be edited, and reset to the built-in ones.
+- **Clear old tool results now** and **Drop old exchanges now** do it in the open
+  chat, with the numbers above.
+
+**Write: keep things outside the window.**
+- **Scratchpad**, off by default: the `scratchpad` tool (read, write, append) keeps
+  notes per chat on the page, outside the conversation: the plan, decisions,
+  findings. Each sub-agent has its own. It is kept with the chat.
+- **Project memory file**, off by default: a file in the workspace
+  (`/workspace/AGENTS.md` unless you choose another) read before each of your
+  messages and put in the system prompt of every chat in the project, sub-agents'
+  included (up to 20,000 characters). The agent is asked to keep it up to date with
+  durable facts about the project, or, with that option off, to treat it as your
+  instructions. The section shows its size as last read.
+
+**Select: bring back what matters.**
+- **After a summary or a trim, the agent sees its scratchpad and its to-do list
+  again** (on by default).
+- **Keep your first message word for word** through summaries and trims (up to 8,000
+  characters), off by default: a summary may blur exactly what was asked. A sub-agent
+  always keeps its task.
+
+**Isolate: split the work.** Sub-agents (delegate) work in contexts of their own and
+return only their report; the section repeats how many may run at once, their steps,
+and how many lines of a command's output the model gets.
 
 Calls that read or change the same file through read, edit and write apply in the
 order the model made them. Nothing orders bash against other calls; if parallel bash
@@ -1169,6 +1275,10 @@ to a VM and back, a bash.js environment running every tool on a project's worksp
   for a report cut off at the output limit, the view the page draws them with),
   turning tools off, token usage reporting, and the thinking level sent to
   OpenAI-compatible APIs;
+- debates: turns in order, what each agent is told of the others (statements and
+  changed files, not calls), agreement and how a change or a turn without
+  `end_debate` withdraws it, rounds running out, input checks, sub-agents never
+  getting debate, carrying on from a saved state, and a view's own tools;
 - loose tool names, ask_user's questions and answers, the tool output limit, stopping
   one call, resuming a turn a reload cut off, asking again after a paused page, and
   waiting out a lost connection (its 5/10/20 s schedule, Stop, sub-agents);
@@ -1225,6 +1335,7 @@ They don't boot a VM or call a real model.
 | [.github/workflows/deploy.yml](.github/workflows/deploy.yml) | Builds the site and deploys it to GitHub Pages (run by hand) |
 | [scripts/release-README.md](scripts/release-README.md) | The README a release gets |
 | [js/Agent.js](js/Agent.js) | The agent loop, the system prompts, the provider interface, delegate's sub-agents and when to compact |
+| [js/debate.js](js/debate.js) | The debate tool: agents taking turns, what each is told, when they agree, its saved state |
 | [js/distros.js](js/distros.js) | Where the systems and the engine come from, and the config the page boots a system with |
 | [js/compaction.js](js/compaction.js) | Compaction: the summary prompt, the transcript, overflow errors |
 | [js/pause.js](js/pause.js) | Noticing when the browser paused the page, for timeouts |

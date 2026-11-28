@@ -11,11 +11,14 @@
  *                  kind can take it back (its `format`)
  *     usage, toolStats, compactions, exchanges,   the Settings and Log tabs' figures
  *     stats,       { turns, workMs }, for the chat's ⓘ figures
- *     turn }       { running, started } while a turn runs, so a reload can resume it
+ *     turn,        { running, started } while a turn runs, so a reload can resume it
+ *     debates }    callId -> a running debate's state (js/debate.js), to resume it
  *
  * A sub-agent's chat (read-only) has as well: kind: 'sub', parent (its main
  * chat's id), callId (the Delegate call), subName, shell, task, and status:
- * running, done, failed, stopped or interrupted.
+ * running, done, failed, stopped or interrupted. A debater's chat is one too, with
+ * `debate: { index }` (its place in the speaking order); its callId is the debate
+ * call's, which its fellow debaters share.
  *
  * Events are plain JSON, never markup: the page draws them with textContent, as it
  * draws live messages.

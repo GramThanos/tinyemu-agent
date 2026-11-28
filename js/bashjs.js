@@ -15,6 +15,11 @@
  * One bash.js session per tools shell, so a shell keeps its directory, variables
  * and functions between calls, as a shell in the VM keeps its directory and
  * exported variables.
+ *
+ * A run says whether the command wrote: bash.js's own `wrote` flag (any write,
+ * delete or move it asked for), and `written`, the paths outside /tmp that the
+ * page's volumes changed, which each session's file callbacks note while its call
+ * runs. The VM can't tell: there a command's writes are unknown.
  */
 
 'use strict';
@@ -141,6 +146,14 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
             await fs.delete(src, { recursive: true });
         },
     };
+    /* A session's callbacks: the shared ones, noting what its current call changed. */
+    const note = (entry, p) => { if (entry.written && !isTmp(p)) entry.written.add(p); };
+    const tracked = (entry) => ({
+        ...fs,
+        async write(p, content, opts) { await fs.write(p, content, opts); note(entry, p); },
+        async delete(p, opts) { await fs.delete(p, opts); note(entry, p); },
+        async move(src, dst) { await fs.move(src, dst); note(entry, src); note(entry, dst); },
+    });
     async function copyTree(src, dst) {
         const node = await fs.read(src);
         if (!node) throw fail('ENOENT', src);
@@ -158,7 +171,9 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
     return {
         /**
          * Run a command in the named shell. Output is stdout and stderr merged, in
-         * the order written. Resolves to { rc, out, cwd, timedOut, aborted }.
+         * the order written. Resolves to { rc, out, cwd, timedOut, aborted, wrote,
+         * written }: `wrote` bash.js's flag (null from a bash.js without it),
+         * `written` the paths outside /tmp it changed (so far, if it was cut off).
          */
         async run({ command, shell, cwd, env = {}, timeoutMs, signal, onOutput }) {
             lib ||= await loadBashJS();
@@ -167,15 +182,17 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
             if (!entry) {
                 // A session's streams are fixed when it is made: they write to
                 // whichever call is current.
-                entry = { emit: null, busy: Promise.resolve() };
+                entry = { emit: null, busy: Promise.resolve(), written: null };
                 entry.sh = lib.create({
-                    cwd: cwd || '/workspace', ...fs,
+                    cwd: cwd || '/workspace', ...tracked(entry),
                     stdout: (c) => entry.emit?.(c), stderr: (c) => entry.emit?.(c),
                     env: { HOME: '/workspace', PATH: '/bin', ...env },
                 });
                 sessions.set(shell, entry);
             }
             // One call at a time per session: they share its streams and state.
+            // This call's changes, kept by reference: a cut-off call reports those so far.
+            const written = new Set();
             const turn = entry.busy.then(async () => {
                 let out = '';
                 entry.emit = (chunk) => { const t = String(chunk); out += t; onOutput?.(t); };
@@ -184,9 +201,14 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
                 // The tools' shell may have moved (a Bash call's cd, or a sub-agent's copy).
                 if (cwd && sh.getCwd() !== cwd) await sh.exec(`cd -- '${cwd.replace(/'/g, "'\\''")}'`);
                 out = '';
-                const r = await sh.exec(command);
-                entry.emit = null;
-                return { rc: r.exitCode, out, cwd: r.cwd ?? sh.getCwd() };
+                entry.written = written;
+                try {
+                    const r = await sh.exec(command);
+                    return { rc: r.exitCode, out, cwd: r.cwd ?? sh.getCwd(), wrote: typeof r.wrote === 'boolean' ? r.wrote : null };
+                } finally {
+                    entry.emit = null;
+                    entry.written = null;
+                }
             });
             entry.busy = turn.catch(() => {});
             // bash.js can't be interrupted: on a stop or a timeout the call answers
@@ -199,8 +221,10 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
             });
             try {
                 const r = await Promise.race([turn, cut]);
-                if (r.timedOut || r.aborted) return { rc: 124, out: '', cwd: null, timedOut: !!r.timedOut, aborted: !!r.aborted };
-                return { ...r, timedOut: false, aborted: false };
+                if (r.timedOut || r.aborted) {
+                    return { rc: 124, out: '', cwd: null, timedOut: !!r.timedOut, aborted: !!r.aborted, wrote: written.size ? true : null, written: [...written] };
+                }
+                return { ...r, timedOut: false, aborted: false, written: [...written] };
             } finally {
                 clearTimeout(timer);
             }

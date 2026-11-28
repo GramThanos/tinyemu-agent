@@ -14,7 +14,8 @@ import { engineUrls, SnapshotStore, snapshotFingerprint, VMManager } from '../..
 import vmWorkerUrl from '../../deps/jsLab/lib/vm/vm-worker.js?worker&url';
 import { WORKSPACE, WORKSPACE_VOLUME } from '../../js/GuestBridge.js';
 import { IdbLinkStore, LinkedFolders } from '../../js/LinkedFolders.js';
-import { shQuote } from '../../js/tools.js';
+import { SCRATCHPAD_TOOL, shQuote } from '../../js/tools.js';
+import { memoryPrompt } from '../../js/context.js';
 import { SkillLibrary, SKILLS_STORAGE_KEY, SKILLS_VOLUME } from '../../js/skills.js';
 import { renderPrompt } from '../../js/Agent.js';
 import { VolumeHost } from '../../js/volumes.js';
@@ -27,8 +28,8 @@ import { DEFAULT_DISTRO, distroInfo, engineRelease, recordBoot, vmOptions } from
 import { pickName, pickOf } from './models.js';
 import { mcpTools } from './mcpServers.js';
 import { addMessage } from './sessions.js';
-import { askUser, delegate, todos } from './agents.js';
-import { modeOf, policyOf, subMode } from './modes.js';
+import { askUser, debate, delegate, notes, todos } from './agents.js';
+import { debaterMode, modeOf, policyOf, subMode } from './modes.js';
 
 /* ---- skills: one library for every project, held by the page (js/volumes.js);
  * a VM gets a copy (js/environments.js) ---------------------------------------- */
@@ -117,12 +118,15 @@ export const pool = new EnvironmentPool({
     skillsVersion: () => skillsHost.version,
     sync: (env) => rt(env.project).links.sync(),
     delegate: (input, ctx) => delegate(input, ctx),
+    debate: (input, ctx) => debate(input, ctx),
     ask: (questions, ctx) => askUser(questions, ctx),
-    isToolEnabled: (name) => !settings.disabledTools.includes(name),
+    // The scratchpad is offered only while Context Engineering turns it on.
+    isToolEnabled: (name) => !settings.disabledTools.includes(name) && (name !== SCRATCHPAD_TOOL || settings.scratchpad),
     bashTimeoutMs: () => settings.bashTimeoutMin * 60000,
     bashKeepLines: () => settings.bashKeepLines,
     extraTools: () => mcpTools(),
     todos: { get: (ctx) => todos.get(ctx), set: (ctx, list) => todos.set(ctx, list) },
+    notes: { get: (ctx) => notes.get(ctx), set: (ctx, text) => notes.set(ctx, text) },
     writeGuestEnv: (env) => writeGuestEnv(env),
     noteBoot(env) {
         const secs = recordBoot(env);
@@ -182,10 +186,41 @@ export function promptVars(c = S.chat) {
     }
     return vars;
 }
-/* The system prompt a chat uses: its mode's, placeholders filled in. */
-export const currentSystem = (c = S.chat) => renderPrompt(modeOf(c)?.prompt || '', promptVars(c));
+/* ---- the project's memory file (Settings → Context Engineering) ------------------
+ * Read from the workspace before each message the user sends, through the
+ * project's volume host (the VM's, while one holds it), and kept here, so the
+ * system prompt can be made without waiting. A mid-turn change to the file goes
+ * in at the next message, which keeps the prompt (and its cache) steady in a turn. */
+const memories = new Map();   // project id -> { path, text: string|null }
+export async function refreshMemory(p) {
+    if (!settings.memory || !p) return;
+    const path = settings.memoryPath;
+    let text = null;
+    try {
+        const bytes = await rt(p).volumes.volumeGetFile(WORKSPACE_VOLUME, path.slice(WORKSPACE.length));
+        if (bytes?.length) text = new TextDecoder().decode(bytes);
+    } catch { /* no file yet */ }
+    memories.set(p.id, { path, text });
+}
+/* What the memory adds to a chat's prompt; '' when it is off. */
+export function memoryPart(c) {
+    if (!settings.memory) return '';
+    const p = projectOf(c);
+    const m = memories.get(p?.id);
+    const path = settings.memoryPath;
+    // Not read yet (a turn resumed after a reload): read it for the next message.
+    if (m?.path !== path) refreshMemory(p);
+    return memoryPrompt(m?.path === path ? m.text : undefined, path, settings.memoryWrite);
+}
+/** The memory file as last read, for Settings: { path, text } or null. */
+export const memoryOf = (p) => memories.get(p?.id) || null;
+
+/* The system prompt a chat uses: its mode's, placeholders filled in, and the project's memory. */
+export const currentSystem = (c = S.chat) => renderPrompt(modeOf(c)?.prompt || '', promptVars(c)) + memoryPart(c);
 /* A sub-agent's: the sub-agent mode's, with the delegating chat's machine and model. */
-export const subSystem = (c) => renderPrompt(subMode()?.prompt || '', { ...promptVars(c), MODE: subMode()?.name || 'Sub-agent' });
+export const subSystem = (c) => renderPrompt(subMode()?.prompt || '', { ...promptVars(c), MODE: subMode()?.name || 'Sub-agent' }) + memoryPart(c);
+/* A debater's, before its own part (js/debate.js debaterPrompt): the debater mode's, likewise. */
+export const debaterSystem = (c) => renderPrompt(debaterMode()?.prompt || '', { ...promptVars(c), MODE: debaterMode()?.name || 'Debater' }) + memoryPart(c);
 
 /* New login shells in the guest (the console's `sh -l`, `su -`) get the project's
  * variables from /etc/profile.d. Best effort: a guest without it just doesn't. */

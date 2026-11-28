@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * settings.js — the page's settings (Settings → Agent, System prompt), kept in
- * localStorage, and what is derived from them: the system prompt a chat gets, the
- * thinking level per kind of provider, the context window, keeping the page awake.
+ * settings.js — the page's settings (Settings → Agent, Context Engineering, ...),
+ * kept in localStorage, and what is derived from them: the thinking level per kind
+ * of provider, the context window and the context strategies, keeping the page awake.
  * Without storage the defaults apply and a change lasts until the page reloads.
  */
 
 'use strict';
 
 import { EMPTY_RETRIES, MAX_STEPS, NETWORK_RETRIES, SUBAGENT_MAX_STEPS } from '../../js/Agent.js';
+import { DEBATE_MAX_ROUNDS } from '../../js/debate.js';
 import { BASH_DEFAULT_MS, BASH_MAX_MS, resolveToolName } from '../../js/tools.js';
 import { DEFAULT_CONTEXT_WINDOW } from '../../js/compaction.js';
+import { CONTEXT_DEFAULTS, CONTEXT_LEVELS, CONTEXT_LIMITS, contextStrategies, normalizeContext } from '../../js/context.js';
 import { EFFORT_DEFAULT, EFFORTS } from '../../js/providerStore.js';
 import { createKeepAwake } from '../../js/keepAwake.js';
 import { emit } from './store.js';
-import { readJSON, writeJSON } from './state.js';
+import { chatById, readJSON, writeJSON } from './state.js';
 
 export const SETTINGS = 'tinyemu-agent-settings';
-export const COMPACT_LEVELS = [50, 60, 70, 80, 90, 95];   // % of the window that triggers a compaction
+export const COMPACT_LEVELS = CONTEXT_LEVELS;   // % of the window that triggers a compaction
 /* Number settings: [default, min, max]. */
 export const LIMITS = {
     maxSteps: [MAX_STEPS, 1, 10000],             // model replies per message
@@ -26,9 +28,11 @@ export const LIMITS = {
     bashTimeoutMin: [BASH_DEFAULT_MS / 60000, 1, BASH_MAX_MS / 60000],   // Bash's default timeout
     bashKeepLines: [2000, 0, 1000000],           // the last lines of a command's output the model gets; 0: all
     subMaxSteps: [SUBAGENT_MAX_STEPS, 1, 10000], // a sub-agent's replies
-    subMaxConcurrent: [4, 0, 32],                // sub-agents at once; 0: no limit
+    subMaxConcurrent: [4, 0, 32],                // sub-agents at once (a debate counts as one); 0: no limit
+    debateMaxRounds: [DEBATE_MAX_ROUNDS, 1, 50], // a debate's rounds at most (every agent speaks once a round)
     toolOutputMax: [30000, 1000, 2000000],       // characters of one tool result the model gets
     idlePauseMin: [10, 0, 1440],                 // a VM nobody works in is paused after this; 0: never
+    ...CONTEXT_LIMITS,                           // Settings → Context Engineering's numbers
 };
 export const SETTINGS_DEFAULT = {
     disabledTools: [], disabledSkills: [], mentions: true, thinking: true, effort: {},
@@ -36,7 +40,8 @@ export const SETTINGS_DEFAULT = {
     wakeLock: true,       // a Screen Wake Lock while a turn runs
     keepAudio: false,     // a quiet tone while a turn runs, so the tab isn't frozen (js/keepAwake.js)
     subAutoDelete: false, // a sub-agent's chat is deleted once it finished its task (chatOps.removeFinishedSub)
-    compactAuto: true, compactAt: 80, contextWindow: null,
+    contextWindow: null,
+    ...CONTEXT_DEFAULTS,  // Settings → Context Engineering (js/context.js)
     systemPrompt: null,   // before modes: the edited prompt, moved into the build mode once (src/app/modes.js)
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, d])),
 };
@@ -49,7 +54,7 @@ export const settings = (() => {
     s.disabledTools = Array.isArray(s.disabledTools) ? [...new Set(s.disabledTools.map((n) => resolveToolName(n)))] : [];
     if (!Array.isArray(s.disabledSkills)) s.disabledSkills = [];
     if (!s.effort || typeof s.effort !== 'object') s.effort = {};
-    if (!COMPACT_LEVELS.includes(s.compactAt)) s.compactAt = SETTINGS_DEFAULT.compactAt;
+    Object.assign(s, normalizeContext(s));
     if (!(Number.isInteger(s.contextWindow) && s.contextWindow >= 1000)) s.contextWindow = null;
     if (typeof s.systemPrompt !== 'string' || !s.systemPrompt.trim()) s.systemPrompt = null;
     if (typeof s.pageFiles !== 'boolean') s.pageFiles = true;
@@ -106,6 +111,9 @@ export const contextOptions = {
     auto: () => settings.compactAuto,
     threshold: () => settings.compactAt / 100,
     limit: (p) => windowOf(p).tokens,
+    // The strategies of Settings → Context Engineering; what they carry is the
+    // agent's own chat's scratchpad and to-do list (a sub-agent's chat for a sub-agent).
+    ...contextStrategies(() => settings, (meta) => chatById(meta?.chatId)),
 };
 
 export const TOOL_HINTS = {
@@ -117,7 +125,11 @@ export const TOOL_HINTS = {
     bash: 'run shell commands',
     skill: 'load one of your skills (offered while any is on in the Skills tab)',
     delegate: 'hand a task to a sub-agent (each shows in a read-only tab)',
+    debate: 'have agents take turns on a topic until they agree (main agent only; each agent shows in a read-only tab)',
     ask_user: 'ask you questions, with suggested answers (main agent only)',
+    todo_write: 'keep a to-do list you see above the message box',
+    todo_read: 'read its to-do list back',
+    scratchpad: 'notes that survive compaction (offered while Settings → Context Engineering turns it on)',
 };
 /* A tool's own number settings, shown under its toggle: [text before, key, text after]. */
 export const TOOL_OPTIONS = {
@@ -128,6 +140,9 @@ export const TOOL_OPTIONS = {
     delegate: [
         ['at most', 'subMaxConcurrent', 'sub-agents at once (0: no limit; more wait their turn)'],
         ['at most', 'subMaxSteps', 'steps each'],
+    ],
+    debate: [
+        ['at most', 'debateMaxRounds', 'rounds (each agent takes at most the sub-agents’ steps a turn; a debate takes one sub-agent’s place)'],
     ],
 };
 

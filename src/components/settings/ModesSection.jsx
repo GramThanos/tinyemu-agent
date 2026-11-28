@@ -8,7 +8,7 @@
  */
 
 import { useRef, useState } from 'react';
-import { ALL_TOOL_NAMES, ASK_TOOL } from '../../../js/tools.js';
+import { ALL_TOOL_NAMES, ASK_TOOL, DEBATE_TOOL } from '../../../js/tools.js';
 import { isDefault } from '../../../js/modes.js';
 import { useTopics } from '../../app/store.js';
 import { S } from '../../app/state.js';
@@ -38,15 +38,17 @@ function ModeForm({ mode, onDone }) {
     const remove = () => { if (confirm(`Delete the mode ${mode.name}? Chats in it go back to Build.`)) { removeMode(mode); onDone(); } };
     const reset = () => { if (confirm(`Put ${mode.name} back as it ships? Your changes to it are lost.`)) { resetMode(mode); setM(structuredClone(modeById(mode.id))); } };
     const globallyOn = (name) => !settings.disabledTools.includes(name);
-    const never = (name) => mode.sub && name === ASK_TOOL;
+    // Sub-agents and debaters never get ask_user, nor start a debate.
+    const never = (name) => (mode.sub || mode.debater) && (name === ASK_TOOL || name === DEBATE_TOOL);
     return (
         <div className="modeform">
             <label className="field"><span>Name</span><input value={m.name} maxLength={40} onChange={(e) => set({ name: e.target.value })} /></label>
             <label className="field"><span>Description <span className="hint">(shown in the mode menu)</span></span>
                 <input value={m.description} maxLength={200} onChange={(e) => set({ description: e.target.value })} /></label>
-            {m.sub
-                ? <p className="hint">Sub-agents work in this mode: the agent gives them their task with its Delegate tool. It is never offered in the mode menu.</p>
-                : <label><input type="checkbox" checked={!m.hidden} onChange={(e) => set({ hidden: !e.target.checked })} /> Offer it in the mode menu next to the message box</label>}
+            {m.sub && <p className="hint">Sub-agents work in this mode: the agent gives them their task with its Delegate tool. It is never offered in the mode menu.</p>}
+            {m.debater && <p className="hint">The agents of a debate work in this mode (the debate tool), each told after this prompt who
+                it is, its role and the others&apos;. They always have end_debate. It is never offered in the mode menu.</p>}
+            {!m.sub && !m.debater && <label><input type="checkbox" checked={!m.hidden} onChange={(e) => set({ hidden: !e.target.checked })} /> Offer it in the mode menu next to the message box</label>}
             <h2>System prompt</h2>
             <p className="hint">What the model is told before the conversation, in this mode. Variables are filled in for each chat at
                 every message; click one to insert it at the cursor.</p>
@@ -72,7 +74,7 @@ function ModeForm({ mode, onDone }) {
                     <label key={name} title={TOOL_HINTS[name] || ''}>
                         <span className="tname">{name}</span>
                         {never(name)
-                            ? <span className="tdesc">never for sub-agents</span>
+                            ? <span className="tdesc">{mode.debater ? 'never for debaters' : 'never for sub-agents'}</span>
                             : (
                                 <select value={m.tools[name] || 'default'} onChange={(e) => setTool(name, e.target.value)}>
                                     <option value="default">{`as in Tools (${globallyOn(name) ? 'on' : 'off'})`}</option>
@@ -102,11 +104,12 @@ export default function ModesSection() {
         <div id="setModes" className="dlg-pane page" role="tabpanel">
             <h2>Modes</h2>
             <p className="hint">A mode is how the agent works in a chat: its instructions and its tools. Each chat picks one next to its
-                message box; sub-agents work in the Sub-agent mode. A change applies from the next message.</p>
+                message box; sub-agents work in the Sub-agent mode, a debate&apos;s agents in the Debater mode. A change applies
+                from the next message.</p>
             <div className="modelist" role="tablist" aria-label="Modes">
                 {S.modes.map((m) => (
                     <button key={m.id} role="tab" aria-selected={m === mode} onClick={() => setId(m.id)}
-                        title={m.description}>{m.name}{m.hidden || m.sub ? ' (hidden)' : ''}</button>
+                        title={m.description}>{m.name}{m.hidden || m.sub || m.debater ? ' (hidden)' : ''}</button>
                 ))}
                 <button type="button" onClick={() => setId(addMode('New mode').id)}>+ New mode</button>
             </div>

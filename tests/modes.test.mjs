@@ -9,9 +9,9 @@
 import assert from 'node:assert/strict';
 
 import {
-    BUILTIN_MODES, DEFAULT_MODE, isDefault, MODES_KEY, ModeStore, modePolicy, modeShape, newModeId, SUB_MODE,
+    BUILTIN_MODES, DEBATER_MODE, DEFAULT_MODE, isDefault, MODES_KEY, ModeStore, modePolicy, modeShape, newModeId, SUB_MODE,
 } from '../js/modes.js';
-import { createTools, formatTodos, TODO_READ, TODO_WRITE, todoList, ToolError, ASK_TOOL, DELEGATE_TOOL } from '../js/tools.js';
+import { createTools, formatTodos, TODO_READ, TODO_WRITE, todoList, ToolError, ASK_TOOL, DEBATE_TOOL, DELEGATE_TOOL } from '../js/tools.js';
 import { renderPrompt, toolArgText } from '../js/Agent.js';
 
 let passed = 0;
@@ -27,18 +27,23 @@ const memory = () => {
 };
 const noBridge = { exec: async () => { throw new Error('no VM here'); } };
 
-await test('the built-in modes: build first and offered, plan without Edit and Write, sub-agent hidden without Delegate', () => {
+await test('the built-in modes: build first and offered, plan without Edit, Write and debate, sub-agent and debater hidden without Delegate', () => {
     const { modes, migrated } = new ModeStore({ storage: memory() }).load();
     assert.equal(migrated, false);
-    assert.deepEqual(modes.map((m) => m.id), ['build', 'plan', SUB_MODE]);
+    assert.deepEqual(modes.map((m) => m.id), ['build', 'plan', SUB_MODE, DEBATER_MODE]);
     assert.equal(modes[0].id, DEFAULT_MODE);
-    const [build, plan, sub] = modes;
-    assert.ok(!build.hidden && !plan.hidden && sub.hidden && sub.sub);
+    const [build, plan, sub, debater] = modes;
+    assert.ok(!build.hidden && !plan.hidden && sub.hidden && sub.sub && debater.hidden && debater.debater && !debater.sub);
     assert.equal(modePolicy(plan, 'edit'), false);
     assert.equal(modePolicy(plan, 'write'), false);
+    assert.equal(modePolicy(plan, DEBATE_TOOL), false);
+    assert.equal(modePolicy(build, DEBATE_TOOL), undefined);
     assert.equal(modePolicy(plan, 'bash'), undefined);
     assert.equal(modePolicy(sub, DELEGATE_TOOL), false);
     assert.equal(modePolicy(sub, ASK_TOOL), false);
+    assert.equal(modePolicy(debater, DELEGATE_TOOL), false);
+    assert.equal(modePolicy(debater, ASK_TOOL), false);
+    assert.match(debater.prompt, /end_debate/);
     for (const m of modes) {
         assert.ok(m.builtin && isDefault(m), m.id);
         // Every built-in prompt says which model it is, and which mode.
@@ -70,18 +75,26 @@ await test('the user\'s modes are kept after the built-in ones; a bad record is 
         null,
     ]));
     const { modes } = new ModeStore({ storage }).load();
-    assert.deepEqual(modes.map((m) => m.id), ['build', 'plan', SUB_MODE, 'review']);
+    assert.deepEqual(modes.map((m) => m.id), ['build', 'plan', SUB_MODE, DEBATER_MODE, 'review']);
     assert.equal(modes[1].name, 'Planner');
-    assert.deepEqual(modes[1].tools, {});
-    const review = modes[3];
+    // Saved before the debate tool: Plan gets it off, as it ships; nothing else changes.
+    assert.deepEqual(modes[1].tools, { [DEBATE_TOOL]: 'off' });
+    const review = modes[4];
     assert.equal(review.builtin, false);
     assert.equal(review.sub, false);
     // Names from before snake_case come back under the new ones.
     assert.deepEqual(review.tools, { bash: 'off', todo_write: 'on' });
     assert.equal(newModeId('Review', modes), 'review-2');
     assert.equal(newModeId('  Code review! ', modes), 'code-review');
-    // A user's mode can't make itself the sub-agent one.
+    // A user's mode can't make itself the sub-agent or the debater one.
     assert.equal(modeShape({ id: 'x', name: 'x', prompt: 'p', sub: true }).sub, false);
+    assert.equal(modeShape({ id: 'x', name: 'x', prompt: 'p', debater: true }).debater, false);
+    // Once saved knowing the debate tool, the user's choice for it stays: here, as in Tools.
+    const known = modeShape({ id: 'plan', name: 'Plan', prompt: 'P', tools: {} });
+    assert.ok(known.known.includes(DEBATE_TOOL));
+    assert.deepEqual(modeShape({ ...known, tools: {} }).tools, {});
+    // A user's own mode saved before it follows Tools for it.
+    assert.deepEqual(modeShape({ id: 'mine', name: 'Mine', prompt: 'P', tools: {} }).tools, {});
 });
 
 await test('a view\'s policy turns tools on or off over the defaults; excluded tools stay out', async () => {

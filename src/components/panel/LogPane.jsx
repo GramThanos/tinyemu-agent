@@ -19,7 +19,8 @@ const PREVIEW = {
     user: (e) => (e.retry ? '(asked again)' : e.resumed ? '(resumed after a reload)' : `${e.injected ? '(sent while working) ' : ''}${e.text}`),
     response: (e) => `${e.stop}${e.toolCalls?.length ? ` · ${e.toolCalls.map((c) => c.name).join(', ')}` : ''}${e.text ? ` · ${e.text}` : ''}`,
     tool: (e) => `${e.name}${e.isError ? ' ✗' : ''}${Number.isFinite(e.ms) ? ` · ${seconds(e.ms)}` : ''} · ${toolArgText(e)}`,
-    compaction: (e) => `${e.reason}: ${e.before} → ~${e.after} tokens`,
+    compaction: (e) => `${e.method && e.method !== 'summarize' ? `${e.method}, ` : ''}${e.reason}: ${e.before} → ~${e.after} tokens`,
+    context: (e) => `cleared ${e.cleared} old tool results, ${e.reason}: ${e.before} → ~${e.after} tokens`,
     error: (e) => e.message,
 };
 
