@@ -15,7 +15,10 @@
 
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toolArgText } from '../../js/Agent.js';
-import { BASH_TOOL, DEBATE_TOOL, DELEGATE_TOOL, resolveToolName } from '../../js/tools.js';
+import {
+    ASK_TOOL, BASH_TOOL, DEBATE_TOOL, DELEGATE_TOOL, EDIT_TOOL, END_DEBATE_TOOL, GLOB_TOOL, GREP_TOOL, READ_TOOL,
+    resolveToolName, SCRATCHPAD_TOOL, TODO_READ, TODO_WRITE, WRITE_TOOL,
+} from '../../js/tools.js';
 import { useTopics } from '../app/store.js';
 import { fmt, seconds } from '../app/state.js';
 import { envLabelOf } from '../app/machines.js';
@@ -23,6 +26,7 @@ import { envKeyOf, projectOf } from '../app/world.js';
 import { cardsOpen, debatersOf, logTopic, subChatOf, touch } from '../app/sessions.js';
 import { switchChat } from '../app/chatOps.js';
 import { Markdown } from './Markdown.jsx';
+import Icon from './Icon.jsx';
 
 const Stat = ({ stat }) => (stat ? <span className="mstat" title={stat.title}>{stat.text}</span> : null);
 
@@ -46,7 +50,7 @@ const Message = memo(function Message({ it }) {
 const Thinking = memo(function Thinking({ it }) {
     return (
         <details className="thinking">
-            <summary>Thinking<Stat stat={it.stat} /></summary>
+            <summary><Icon name="thinking" size={12} /> Thinking<Stat stat={it.stat} /></summary>
             <pre>{it.text}</pre>
         </details>
     );
@@ -67,13 +71,21 @@ function subChatsOf(s, call) {
     const name = resolveToolName(call.name);
     if (name === DELEGATE_TOOL) {
         const c = subChatOf(s.chat.id, call.id);
-        return c ? [{ id: c.id, label: 'open ↗', title: 'Open this sub-agent\'s conversation (read-only)' }] : [];
+        return c ? [{ id: c.id, label: 'open', title: 'Open this sub-agent\'s conversation (read-only)' }] : [];
     }
     if (name === DEBATE_TOOL) {
-        return debatersOf(s.chat.id, call.id).map((c) => ({ id: c.id, label: `${c.subName} ↗`, title: `Open ${c.subName}'s side of the debate (read-only)` }));
+        return debatersOf(s.chat.id, call.id).map((c) => ({ id: c.id, label: c.subName, title: `Open ${c.subName}'s side of the debate (read-only)` }));
     }
     return [];
 }
+
+/* A call's icon on its card: what kind of tool it is. MCP tools have their own. */
+const TOOL_ICONS = {
+    [READ_TOOL]: 'fileText', [EDIT_TOOL]: 'edit', [WRITE_TOOL]: 'save', [GLOB_TOOL]: 'folder', [GREP_TOOL]: 'search',
+    [BASH_TOOL]: 'console', [DELEGATE_TOOL]: 'delegate', [DEBATE_TOOL]: 'debate', [END_DEBATE_TOOL]: 'check',
+    [ASK_TOOL]: 'ask', [SCRATCHPAD_TOOL]: 'notes', [TODO_WRITE]: 'todo', [TODO_READ]: 'todo',
+};
+const toolIcon = (name) => (String(name).startsWith('mcp__') ? 'integrations' : TOOL_ICONS[resolveToolName(name)] || 'tools');
 
 /* Redrawn when its item moves on (v) or the chats it opens change (subsKey). */
 const sameCard = (a, b) => a.it === b.it && a.v === b.v && a.s === b.s && a.subsKey === b.subsKey;
@@ -84,9 +96,9 @@ const ToolCard = memo(function ToolCard({ it, s, subs }) {
     const out = useRef(null);
     useLayoutEffect(() => { if (it.running && out.current) out.current.scrollTop = out.current.scrollHeight; });
     const call = it.call;
-    const button = (cls, label, title, fn, disabled = false) => (
+    const button = (cls, icon, label, title, fn, disabled = false) => (
         <button type="button" className={`tbtn ${cls}`} title={title} disabled={disabled}
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); fn(); }}>{label}</button>
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); fn(); }}>{icon && <Icon name={icon} size={12} />}{label}</button>
     );
     const stop = () => {
         if (s.agent?.cancelTool(call.id)) { it.stopping = true; touch(it, s); }
@@ -98,11 +110,12 @@ const ToolCard = memo(function ToolCard({ it, s, subs }) {
             <summary onClick={() => setTimeout(() => cardsOpen.set(card.current?.open))}>
                 {it.running && <span className="spinner" title="running" />}
                 <span className="tstat" title={it.statTitle}>{it.running ? <Clock since={it.started} /> : it.statText}</span>
-                {it.running && button('stop', it.stopping ? 'stopping…' : '■ stop', 'Stop this call only; the agent carries on and is told', stop, it.stopping)}
+                {it.running && button('stop', 'stop', it.stopping ? 'stopping…' : 'stop', 'Stop this call only; the agent carries on and is told', stop, it.stopping)}
                 {subs.length > 0 && (
                     // One float, so a debate's debaters keep their speaking order.
-                    <span className="tsubs">{subs.map((x) => <span key={x.id}>{button('open', x.label, x.title, () => switchChat(x.id))}</span>)}</span>
+                    <span className="tsubs">{subs.map((x) => <span key={x.id}>{button('open', 'external', x.label, x.title, () => switchChat(x.id))}</span>)}</span>
                 )}
+                <Icon name={toolIcon(call.name)} size={12} className="ticon" />
                 <span className="name">{call.name}</span>
                 {resolveToolName(call.name) === BASH_TOOL && call.input?.shell && <span className="tshell">{` [${call.input.shell}]`}</span>}
                 {` ${toolArgText(call)}`}
@@ -119,17 +132,17 @@ const Compaction = memo(function Compaction({ it }) {
     // Context engineering's other edits (js/context.js): a trim drops old exchanges,
     // a clear replaces old tool output; neither has a summary to show.
     if (c.method === 'clear') {
-        return <div className="compaction">{`⟲ Cleared ${c.cleared} old tool result${c.cleared === 1 ? '' : 's'} of ${who} ${how} `
+        return <div className="compaction"><Icon name="compact" size={12} />{` Cleared ${c.cleared} old tool result${c.cleared === 1 ? '' : 's'} of ${who} ${how} `
             + `(${fmt(c.chars)} characters): ${fmt(c.before)} → ~${fmt(c.after)} tokens`}</div>;
     }
     if (c.method === 'trim') {
-        return <div className="compaction">{`⟲ Trimmed ${who} ${how}: dropped ${c.dropped} earlier exchange${c.dropped === 1 ? '' : 's'}, `
+        return <div className="compaction"><Icon name="compact" size={12} />{` Trimmed ${who} ${how}: dropped ${c.dropped} earlier exchange${c.dropped === 1 ? '' : 's'}, `
             + `kept the last ${c.kept}: ${fmt(c.before)} → ~${fmt(c.after)} tokens`}</div>;
     }
     const kept = c.kept ? `, the last ${c.kept === 1 ? 'exchange' : `${c.kept} exchanges`} kept as ${c.kept === 1 ? 'it was' : 'they were'}` : '';
     return (
         <details className="compaction">
-            <summary>{`⟲ Compacted ${who} ${how}: ${fmt(c.before)} → ~${fmt(c.after)} tokens (compaction ${c.count}${kept})`}</summary>
+            <summary><Icon name="compact" size={12} />{` Compacted ${who} ${how}: ${fmt(c.before)} → ~${fmt(c.after)} tokens (compaction ${c.count}${kept})`}</summary>
             <pre>{c.summary}</pre>
         </details>
     );
@@ -140,6 +153,7 @@ function Welcome({ s }) {
     const p = projectOf(s.chat);
     return (
         <div className="welcome">
+            <Icon name="model" size={48} className="wicon" />
             <h2>What should the agent do?</h2>
             <p>{`In ${p.name}: its files are at /workspace. The agent works in ${envLabelOf(envKeyOf(s.chat))}, `
                 + 'which you can change below, as you can the model.'}</p>
@@ -215,6 +229,7 @@ function ChatLog({ s, open }) {
         <div className="log" aria-live="polite" hidden={!open} ref={el} onScroll={onScroll}>
             {first > 0 && (
                 <button type="button" className="earlier" onClick={more}>
+                    <Icon name="up" size={12} />
                     {`Show earlier (${first.toLocaleString()} more)`}
                 </button>
             )}

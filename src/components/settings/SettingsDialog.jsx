@@ -20,12 +20,13 @@ import AgentSection from './AgentSection.jsx';
 import ContextSection from './ContextSection.jsx';
 import ContextEngineeringSection from './ContextEngineeringSection.jsx';
 import DataSection from './DataSection.jsx';
+import Icon from '../Icon.jsx';
 
 const SECTIONS = [
-    ['models', 'Models', ModelsSection], ['modes', 'Modes', ModesSection], ['tools', 'Tools', ToolsSection],
-    ['skills', 'Skills', SkillsSection], ['integrations', 'Integrations', IntegrationsSection],
-    ['agent', 'Agent', AgentSection], ['context', 'Context', ContextSection],
-    ['contextEng', 'Context Engineering', ContextEngineeringSection], ['data', 'Data', DataSection],
+    ['models', 'Models', ModelsSection, 'model'], ['modes', 'Modes', ModesSection, 'mode'], ['tools', 'Tools', ToolsSection, 'tools'],
+    ['skills', 'Skills', SkillsSection, 'skills'], ['integrations', 'Integrations', IntegrationsSection, 'integrations'],
+    ['agent', 'Agent', AgentSection, 'agent'], ['context', 'Context', ContextSection, 'context'],
+    ['contextEng', 'Context Engineering', ContextEngineeringSection, 'contextEng'], ['data', 'Data', DataSection, 'save'],
 ];
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 
@@ -36,13 +37,13 @@ export default function SettingsDialog() {
     const Section = SECTIONS.find(([k]) => k === tab)?.[2];
     return (
         <Modal open={!!tab} className="big" aria-label="Settings" id="settingsDlg" onClose={closeSettings}>
-            <div className="dlg-head"><h2>Settings</h2><button className="ghost" aria-label="Close" onClick={closeSettings}>×</button></div>
+            <div className="dlg-head"><h2>Settings</h2><button className="ghost" aria-label="Close" onClick={closeSettings}><Icon name="close" /></button></div>
             <div className="dlg-body">
                 <div className="dlg-nav" role="tablist" aria-label="Settings sections">
-                    {SECTIONS.map(([k, label]) => (
+                    {SECTIONS.map(([k, label, , icon]) => (
                         <button key={k} role="tab" aria-selected={k === tab} onClick={() => openSettings(k)}
                             // Dragging skill folders over Skills opens it, so they can be dropped there.
-                            onDragEnter={k === 'skills' ? (e) => { if (carriesFiles(e)) openSettings('skills'); } : undefined}>{label}</button>
+                            onDragEnter={k === 'skills' ? (e) => { if (carriesFiles(e)) openSettings('skills'); } : undefined}><Icon name={icon} />{label}</button>
                     ))}
                 </div>
                 {Section && <Section />}

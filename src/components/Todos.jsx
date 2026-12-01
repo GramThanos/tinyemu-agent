@@ -9,8 +9,9 @@
 import { useState } from 'react';
 import { descendsFrom, S } from '../app/state.js';
 import { switchChat } from '../app/chatOps.js';
+import Icon from './Icon.jsx';
 
-const MARK = { pending: '○', in_progress: '◐', completed: '●' };
+const MARK = { pending: 'pending', in_progress: 'expand', completed: 'done' };
 
 export default function Todos({ c }) {
     const [open, setOpen] = useState(false);
@@ -24,7 +25,7 @@ export default function Todos({ c }) {
             {list.length > 0 && (
                 <button type="button" className="todohead" aria-expanded={open} onClick={() => setOpen(!open)}
                     title={open ? 'Hide the steps' : 'Show every step'}>
-                    <span className="twist">{open ? '▾' : '▸'}</span>
+                    <Icon name={open ? 'collapse' : 'expand'} size={12} className="twist" />
                     <span className="todocount">{`${done}/${list.length}`}</span>
                     <span className="todonow">{now ? now.content : done === list.length ? 'All done' : 'To do'}</span>
                 </button>
@@ -32,7 +33,7 @@ export default function Todos({ c }) {
             {open && (
                 <ol className="todolist">
                     {list.map((x, i) => (
-                        <li key={i} className={x.status}><span className="tmark" aria-label={x.status}>{MARK[x.status]}</span>{x.content}</li>
+                        <li key={i} className={x.status}><span className="tmark"><Icon name={MARK[x.status] || 'pending'} size={12} label={x.status} /></span>{x.content}</li>
                     ))}
                 </ol>
             )}
@@ -41,7 +42,7 @@ export default function Todos({ c }) {
                 const n = x.todos.find((t) => t.status === 'in_progress');
                 return (
                     <button key={x.id} type="button" className="todosub" onClick={() => switchChat(x.id)} title="Open this sub-agent's chat">
-                        {`↳ ${x.title}: ${d}/${x.todos.length}${n ? ` · ${n.content}` : ''}`}
+                        <Icon name="sub" size={12} />{`${x.title}: ${d}/${x.todos.length}${n ? ` · ${n.content}` : ''}`}
                     </button>
                 );
             })}

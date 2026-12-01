@@ -11,6 +11,7 @@ import { subscribe, useTopics } from '../../app/store.js';
 import { formatSize, S } from '../../app/state.js';
 import { canLink, copyFolderIn, files, pickAndLink, reconnectLinks } from '../../app/files.js';
 import { projectOf, rt } from '../../app/world.js';
+import Icon from '../Icon.jsx';
 
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 const filesOf = (input) => { const list = [...input.files]; input.value = ''; return list; };
@@ -26,24 +27,28 @@ function Row({ r, target }) {
             ? `Copied from the folder ${r.link.name} on your computer, and updated when it changes; nothing is written back`
             : `Kept in sync with the folder ${r.link.name} on your computer, both ways`;
     } else if (!r.dir) meta = formatSize(r.size);
+    // "." and ".." only move (or list again): no tick, no download.
+    const nav = r.up || r.self;
     const save = r.dir ? `Download ${r.name} as ${r.name}.zip` : `Download ${r.name}`;
     return (
-        <div className={`file${r.dir ? ' dir' : ''}${target ? ' drop-target' : ''}`} role="listitem" tabIndex={0} data-drop-dir={r.dir ? r.full : undefined}
+        <div className={`file${r.dir ? ' dir' : ''}${r.top ? ' inert' : ''}${target ? ' drop-target' : ''}`} role="listitem" tabIndex={r.top ? -1 : 0}
+            data-drop-dir={r.dir && !r.top ? r.full : undefined}
+            title={r.self ? 'This folder: list it again' : r.up ? (r.top ? 'The workspace is the top folder' : 'The folder above') : undefined}
             onClick={go} onKeyDown={(e) => { if (e.key === 'Enter') go(); }}>
-            {r.up ? <span /> : (
+            {nav ? <span /> : (
                 // A tick selects the row; it doesn't open it.
                 <input type="checkbox" checked={files.selected.has(r.name)} aria-label={`Select ${r.name}`}
                     onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
                     onChange={(e) => files.select(r.name, e.target.checked)} />
             )}
             {r.busy ? <span className="spinner" title={r.busy} aria-hidden="true" />
-                : <span aria-hidden="true">{r.link ? '🔗' : r.dir ? '📁' : '📄'}</span>}
-            <span className="fname">{r.dir && !r.up ? `${r.name}/` : r.name}</span>
+                : <Icon name={r.link ? 'link' : r.dir ? 'folder' : 'file'} className="ficon" />}
+            <span className="fname">{r.dir && !nav ? `${r.name}/` : r.name}</span>
             <span className="meta" title={metaTitle}>{meta}</span>
             <span className="meta">{r.mtime ? new Date(r.mtime * 1000).toLocaleString() : ''}</span>
-            {r.up ? <span /> : (
+            {nav ? <span /> : (
                 <button type="button" className="fsave" title={save} aria-label={save}
-                    onClick={(e) => { e.stopPropagation(); files.download(r.full, r.dir); }} onKeyDown={(e) => e.stopPropagation()}>↓</button>
+                    onClick={(e) => { e.stopPropagation(); files.download(r.full, r.dir); }} onKeyDown={(e) => e.stopPropagation()}><Icon name="download" size={12} /></button>
             )}
         </div>
     );
@@ -112,18 +117,18 @@ export default function FilesPane({ active }) {
                     </span>
                 )}
                 {n > 0 && <button id="filesDownloadSelected" onClick={() => files.downloadSelected()}
-                    title={n === 1 ? 'Download it (a folder as a .zip)' : 'Download the ticked files and folders as one .zip'}>{`Download (${n})`}</button>}
+                    title={n === 1 ? 'Download it (a folder as a .zip)' : 'Download the ticked files and folders as one .zip'}><Icon name="download" size={12} />{`Download (${n})`}</button>}
                 {n > 0 && <button id="filesDeleteSelected" onClick={() => files.deleteSelected()}
-                    title="Delete the ticked files and folders (linked folders are unlinked)">{`Delete (${n})`}</button>}
+                    title="Delete the ticked files and folders (linked folders are unlinked)"><Icon name="trash" size={12} />{`Delete (${n})`}</button>}
                 {waiting > 0 && <button id="filesReconnect" onClick={reconnectLinks}
-                    title="Give the browser access again to the linked folders on your computer">{`Reconnect (${waiting})`}</button>}
+                    title="Give the browser access again to the linked folders on your computer"><Icon name="reload" size={12} />{`Reconnect (${waiting})`}</button>}
                 <button id="filesLink" disabled={files.linkBusy} onClick={linkFolder}
                     title={canLink ? 'Link a folder on your computer into this folder: its files are copied here and kept in sync'
                         : 'Copy a folder from your computer into this folder. This browser can\'t give a page lasting access to a folder, so it is a one-time copy, not kept in sync (Chrome and Edge can link one).'}>
-                    {canLink ? 'Link folder' : 'Copy folder in'}</button>
-                <button id="filesRefresh" title="List the folder again" onClick={() => files.refresh()}>Refresh</button>
-                <button id="filesUpload" title="Copy files from this computer into the folder (or drop files and folders here)" onClick={() => pick.current.click()}>Upload</button>
-                <button id="filesUploadDir" title="Copy a folder from this computer into the folder (or drop it here)" onClick={() => pickDir.current.click()}>Upload folder</button>
+                    <Icon name={canLink ? 'link' : 'folderAdd'} size={12} />{canLink ? 'Link folder' : 'Copy folder in'}</button>
+                <button id="filesRefresh" title="List the folder again" aria-label="Refresh" onClick={() => files.refresh()}><Icon name="reload" size={12} /></button>
+                <button id="filesUpload" title="Copy files from this computer into the folder (or drop files and folders here)" onClick={() => pick.current.click()}><Icon name="upload" size={12} />Upload</button>
+                <button id="filesUploadDir" title="Copy a folder from this computer into the folder (or drop it here)" onClick={() => pickDir.current.click()}><Icon name="folderAdd" size={12} />Upload folder</button>
                 <input id="filesPick" ref={pick} type="file" multiple hidden
                     onChange={(e) => files.upload(filesOf(e.target).map((file) => ({ rel: file.name, file })))} />
                 {/* webkitRelativePath starts with the picked folder's name. Empty folders
@@ -134,17 +139,17 @@ export default function FilesPane({ active }) {
                     onChange={(e) => copyFolderIn(filesOf(e.target))} />
             </div>
             <div id="filesList" role="list">
-                {!files.entries?.length
-                    ? <div className="files-empty">{files.emptyText}</div>
-                    : files.rows().map((r) => <Row key={r.name} r={r} target={!!target && r.dir && r.full === target} />)}
+                {/* Not listed yet (the VM is starting): no rows. Empty: "." and "..", then the note. */}
+                {files.entries && files.rows().map((r) => <Row key={r.name} r={r} target={!!target && r.dir && r.full === target} />)}
+                {!files.entries?.length && <div className="files-empty">{files.emptyText}</div>}
             </div>
             {files.preview && (
                 <div id="filePreview">
                     <div id="previewBar">
                         <span id="previewName">{files.preview.title}</span>
-                        <button onClick={() => files.download(files.preview.path)}>Download</button>
-                        <button onClick={() => files.delete(files.preview.path)}>Delete</button>
-                        <button onClick={() => files.closePreview()}>Close</button>
+                        <button onClick={() => files.download(files.preview.path)}><Icon name="download" size={12} />Download</button>
+                        <button onClick={() => files.delete(files.preview.path)}><Icon name="trash" size={12} />Delete</button>
+                        <button onClick={() => files.closePreview()}><Icon name="close" size={12} />Close</button>
                     </div>
                     <pre id="previewBody">{files.preview.text}</pre>
                 </div>

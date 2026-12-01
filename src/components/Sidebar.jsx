@@ -13,6 +13,7 @@ import { envKeyOf, envOf, projectById, projectOf, saveProjects } from '../app/wo
 import { deleteChat, newChatIn, renameChat, switchChat } from '../app/chatOps.js';
 import { openProject, openSettings } from '../app/dialogs.js';
 import { hideSidebar } from '../app/layout.js';
+import Icon from './Icon.jsx';
 
 function ChatRow({ c }) {
     const s = S.sessions.get(c.id);
@@ -27,14 +28,14 @@ function ChatRow({ c }) {
     return (
         <div className={`crow${sub ? ' sub' : ''}`} aria-current={c === S.chat}>
             <button type="button" className="cname" title={title} onClick={() => switchChat(c.id)}
-                onDoubleClick={sub ? undefined : () => renameChat(c)}>{sub ? `↳ ${c.title}` : c.title}</button>
+                onDoubleClick={sub ? undefined : () => renameChat(c)}>{sub && <Icon name="sub" size={12} />}{sub ? ` ${c.title}` : c.title}</button>
             {s?.running ? <span className="spinner cbusy" title={sub ? 'working' : 'the agent is working in this chat'} />
                 : sub && c.status && c.status !== 'running'
-                    ? <span className={`cstate ${c.status === 'done' ? 'done' : 'failed'}`} title={c.status}>{c.status === 'done' ? '✓' : '✗'}</span>
+                    ? <span className={`cstate ${c.status === 'done' ? 'done' : 'failed'}`} title={c.status}><Icon name={c.status === 'done' ? 'check' : 'close'} size={12} label={c.status} /></span>
                     : null}
-            {s?.asks.length > 0 && <span className="cmark" title="The agent is asking you something here">?</span>}
+            {s?.asks.length > 0 && <span className="cmark" title="The agent is asking you something here"><Icon name="ask" size={12} label="asking" /></span>}
             <button type="button" className="cclose" title={sub ? 'Delete this sub-agent\'s chat' : 'Delete this chat'}
-                aria-label={`Delete the chat ${c.title}`} onClick={() => deleteChat(c)}>×</button>
+                aria-label={`Delete the chat ${c.title}`} onClick={() => deleteChat(c)}><Icon name="trash" size={12} /></button>
         </div>
     );
 }
@@ -47,13 +48,13 @@ function ProjectGroup({ p, current, family }) {
         <div className="proj">
             <div className={`proj-row${current ? ' current' : ''}`}>
                 <button type="button" className="twist" aria-expanded={!p.collapsed} onClick={toggle}
-                    aria-label={p.collapsed ? `Show the chats of ${p.name}` : `Hide the chats of ${p.name}`}>{p.collapsed ? '▸' : '▾'}</button>
+                    aria-label={p.collapsed ? `Show the chats of ${p.name}` : `Hide the chats of ${p.name}`}><Icon name={p.collapsed ? 'expand' : 'collapse'} size={12} /></button>
                 <button type="button" className="pname" onClick={toggle} onDoubleClick={() => openProject(p)}
                     title={`${p.name}\nNew chats: ${envName}${p.model ? `, ${pickName(p.model)}` : ''}\nDouble-click for its settings`}>{p.name}</button>
                 <span className="penv" title={`New chats start in ${envName}`}>{p.env.kind === 'vm' ? distroInfo(p.env.distro).arch : 'bash.js'}</span>
-                <button type="button" className="pbtn" title={`New chat in ${p.name}`} aria-label={`New chat in ${p.name}`} onClick={() => newChatIn(p)}>+</button>
+                <button type="button" className="pbtn" title={`New chat in ${p.name}`} aria-label={`New chat in ${p.name}`} onClick={() => newChatIn(p)}><Icon name="add" size={12} /></button>
                 <button type="button" className="pbtn" title={`${p.name}: settings, files and folders`} aria-label={`${p.name}: settings, files and folders`}
-                    onClick={() => openProject(p)}>⋯</button>
+                    onClick={() => openProject(p)}><Icon name="more" size={12} /></button>
             </div>
             {!p.collapsed && (
                 <div className="chats">
@@ -91,14 +92,14 @@ export default function Sidebar({ ref, children }) {
             {children}
             <div className="sb-head">
                 <span className="brand">TinyEMU Agent</span>
-                <button id="sbHide" className="ghost" title="Hide the sidebar" aria-label="Hide the sidebar" onClick={hideSidebar}>«</button>
+                <button id="sbHide" className="ghost" title="Hide the sidebar" aria-label="Hide the sidebar" onClick={hideSidebar}><Icon name="hideSide" /></button>
             </div>
             <button id="newChatBtn" title="Start a new chat in the open chat's project (others keep working)" onClick={() => newChatIn(cur)}>
-                <span className="plus">+</span> New chat
+                <Icon name="newChat" className="plus" /> New chat
             </button>
             <div className="sb-title">
                 <span>Projects</span>
-                <button id="newProjectBtn" className="ghost" title="New project" aria-label="New project" onClick={() => openProject(null)}>+</button>
+                <button id="newProjectBtn" className="ghost" title="New project" aria-label="New project" onClick={() => openProject(null)}><Icon name="folderAdd" size={12} /></button>
             </div>
             <nav id="projectList" aria-label="Projects">
                 {S.projects.map((p) => <ProjectGroup key={p.id} p={p} current={p === cur} family={family} />)}
@@ -106,7 +107,7 @@ export default function Sidebar({ ref, children }) {
             </nav>
             <div className="sb-foot">
                 <button id="openSettings" className="ghost" title="Models, tools, the system prompt, and what this page keeps"
-                    onClick={() => openSettings(S.providers.length ? 'agent' : 'models')}>⚙ Settings</button>
+                    onClick={() => openSettings(S.providers.length ? 'agent' : 'models')}><Icon name="settings" /> Settings</button>
                 <StatusBadge />
             </div>
         </aside>

@@ -16,6 +16,7 @@ import { PROMPT_VAR_HELP, settings, TOOL_HINTS } from '../../app/settings.js';
 import { addMode, modeById, putMode, removeMode, resetMode } from '../../app/modes.js';
 import { promptVars } from '../../app/world.js';
 import { renderPrompt } from '../../../js/Agent.js';
+import Icon from '../Icon.jsx';
 
 function ModeForm({ mode, onDone }) {
     const [m, setM] = useState(() => structuredClone(mode));
@@ -89,7 +90,7 @@ function ModeForm({ mode, onDone }) {
                 <button className="primary" disabled={!unsaved || !m.prompt.trim() || !m.name.trim()} onClick={save}>Save</button>
                 <button disabled={!unsaved} onClick={() => setM(structuredClone(mode))}>Revert</button>
                 {mode.builtin && <button disabled={isDefault(mode)} onClick={reset} title="Go back to the built-in name, prompt and tools">Reset to default</button>}
-                {!mode.builtin && <button className="danger" onClick={remove}>Delete mode</button>}
+                {!mode.builtin && <button className="danger" onClick={remove}><Icon name="trash" size={12} />Delete mode</button>}
                 {unsaved && <span className="hint">unsaved changes</span>}
             </div>
         </div>
@@ -111,7 +112,7 @@ export default function ModesSection() {
                     <button key={m.id} role="tab" aria-selected={m === mode} onClick={() => setId(m.id)}
                         title={m.description}>{m.name}{m.hidden || m.sub || m.debater ? ' (hidden)' : ''}</button>
                 ))}
-                <button type="button" onClick={() => setId(addMode('New mode').id)}>+ New mode</button>
+                <button type="button" onClick={() => setId(addMode('New mode').id)}><Icon name="add" size={12} />New mode</button>
             </div>
             {mode && <ModeForm key={`${mode.id}`} mode={mode} onDone={() => setId(S.modes[0]?.id)} />}
         </div>

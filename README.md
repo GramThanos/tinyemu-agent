@@ -342,7 +342,19 @@ Models come from **providers** you set up in **Settings → Models**:
     `max_tokens` (nothing sent when empty: the server decides), 2048 for in-browser
     models. A smaller one leaves more of the window for the conversation;
   - **Temperature**, 0 to 2, sent only when set (not for Claude, which refuses it with
-    thinking on; some reasoning models refuse it too, and the API says so).
+    thinking on; some reasoning models refuse it too, and the API says so);
+  - **Extra request fields**, below.
+- **Extra request fields:** a JSON object added to every request, for what a server
+  takes beyond the usual fields. A provider has one (under its key), and a model's ⚙
+  can add its own, merged over it. Strings may hold variables, filled at each request:
+  `{{VAR_CONTEXT_WINDOW}}`, `{{VAR_MAX_OUTPUT}}`, `{{VAR_TEMPERATURE}}`, `{{VAR_EFFORT}}`
+  and `{{VAR_MODEL_ID}}`. A string that is only a variable takes its value as it is (a
+  number stays a number); a field whose variable isn't set isn't sent. For Open WebUI
+  in front of Ollama, say, `{ "params": { "num_ctx": "{{VAR_CONTEXT_WINDOW}}",
+  "num_predict": "{{VAR_MAX_OUTPUT}}" } }` has Ollama load the model with the window set
+  here. Fields of yours win over the page's (such as `max_tokens`), except `model`,
+  `messages`, `system`, `tools`, `stream` and `stream_options`, which it keeps. Not for
+  in-browser models, which send no request.
 
   **Save** applies them from the next message of every chat on that model, and new
   chats start with them; **Reset** goes back to the provider's. The model's row lists
@@ -458,10 +470,12 @@ the VM; otherwise the page holds it itself.
 
 The panel's **Files** tab shows the open chat's project's folder, so it works even
 while a VM boots, or with none. In it you can:
-- open folders, and go back with the path at the top or the `..` row;
+- open folders, and go back with the path at the top or the `..` row (greyed out at
+  the top, `/workspace`); the `.` row lists the folder again, as the refresh button
+  does;
 - click a file to preview it, if it is text and under 2 MB;
 - download or delete the previewed file;
-- download any row with its **↓** button: a file as itself, a folder as
+- download any row with its download button: a file as itself, a folder as
   `<name>.zip` with everything in it;
 - tick the box at the start of rows (or the one in the bar, for everything in the
   folder), then press **Download (n)** for one .zip of them all (or the one file),
@@ -1092,8 +1106,8 @@ provides. It must boot to a shell prompt on the console.
 - `index.html` and `assets/`: the page, bundled (React, the agent's code, jsLab's
   runtime from `deps/jsLab/lib/`, bash.js from `deps/bash.js`), with jsLab's VM
   worker, bash.js and xterm.js as chunks of their own, loaded when first needed;
-- `README.md` (from `scripts/release-README.md`), `LICENSE`, `LICENSES/` (jsLab's
-  and bash.js's), `.nojekyll` (no Jekyll on Pages), and `build-info.json`: the commit
+- `README.md` (from `scripts/release-README.md`), `LICENSE`, `LICENSES/` (each bundled part's
+  licence: jsLab, bash.js, React, xterm.js, showdown, pixelarticons), `.nojekyll` (no Jekyll on Pages), and `build-info.json`: the commit
   it came from (and whether it had uncommitted changes), the submodules' commits, the
   engine release and where the systems come from.
 
@@ -1114,7 +1128,8 @@ Saved VM states are matched by each file's ETag there, so a release that changes
 kernel or disk makes the next load boot from scratch, and one that doesn't keeps them.
 
 **Licences:** the agent is GPL-3.0-or-later, as is jsLab; the engine (TinyEMU) and
-bash.js are MIT. The systems are none of these: the Linux kernel and BusyBox are
+bash.js are MIT, as are the icons ([pixelarticons](https://pixelarticons.com/)' free set, part of the
+build). The systems are none of these: the Linux kernel and BusyBox are
 GPL-2.0 and the distributions' packages carry their own licences. They are
 published by TinyEMU-distros, whose recipes record what went into each.
 
@@ -1328,6 +1343,7 @@ They don't boot a VM or call a real model.
 | [vite.config.js](vite.config.js), [package.json](package.json) | The build and the dev server |
 | [js/projects.js](js/projects.js) | Projects: their records, defaults and storage keys, and each one's linked folders |
 | [js/providerStore.js](js/providerStore.js) | The providers set up in Settings → Models, their models, and loading one per chat |
+| [js/extraBody.js](js/extraBody.js) | Extra request fields: checking them, filling their variables, merging them into a request |
 | [js/environments.js](js/environments.js) | Each project's environments (bash.js and VMs): sharing, starting, pausing, one VM at a time |
 | [js/mcp.js](js/mcp.js) | MCP servers: the Streamable HTTP client, and their tools as the agent's |
 | [js/volumes.js](js/volumes.js) | A project's volumes, held by the page or handed to a VM |

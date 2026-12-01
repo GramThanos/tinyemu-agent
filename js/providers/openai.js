@@ -24,6 +24,7 @@
 
 import { parseRateLimits } from '../figures.js';
 import * as history from './history.js';
+import { withExtraBody } from '../extraBody.js';
 
 /* The messages after the system one, for editing the history by turns (./history.js). */
 const TURNS = {
@@ -289,8 +290,8 @@ export class OpenAICompatProvider {
 
     /**
      * The user's settings for this model (Settings → Models), from the next request:
-     * { contextWindow, maxOutput, temperature, windowSet, tokenField }. Each null one
-     * is left to the server (nothing sent) or, for the window, to the listing.
+     * { contextWindow, maxOutput, temperature, windowSet, tokenField, extraBody }. Each
+     * null one is left to the server (nothing sent) or, for the window, to the listing.
      */
     setTuning(t = {}) {
         this.tuning = { ...t };
@@ -298,6 +299,7 @@ export class OpenAICompatProvider {
         this.maxOutput = Number.isInteger(t.maxOutput) ? t.maxOutput : null;
         this.temperature = Number.isFinite(t.temperature) ? t.temperature : null;
         if (t.tokenField) this.tokenField = t.tokenField;
+        this.extraBody = t.extraBody ?? null;
     }
 
     /** A new conversation with the same model and server, for a sub-agent or a compaction. */
@@ -461,7 +463,7 @@ export class OpenAICompatProvider {
     }
 
     async _request(signal) {
-        const body = JSON.stringify({
+        const body = JSON.stringify(withExtraBody({
             model: this.model,
             messages: this.messages,
             // Some servers reject an empty list; a compaction request has no tools.
@@ -471,7 +473,10 @@ export class OpenAICompatProvider {
             ...(this.effort ? { reasoning_effort: this.effort } : {}),
             ...(this.maxOutput ? { [this.tokenField]: this.maxOutput } : {}),
             ...(this.temperature !== null ? { temperature: this.temperature } : {}),
-        });
+        }, this.extraBody, {
+            CONTEXT_WINDOW: this.contextWindow, MAX_OUTPUT: this.maxOutput, TEMPERATURE: this.temperature,
+            EFFORT: this.effort, MODEL_ID: this.model,
+        }));
         for (let attempt = 0; ; attempt++) {
             let r;
             try {

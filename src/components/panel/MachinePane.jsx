@@ -10,6 +10,7 @@ import { formatSize, megabytes, params, S, chatById } from '../../app/state.js';
 import { bootHistory, distroInfo, engineRelease, STATUS_WORDS } from '../../app/machines.js';
 import { chatTools, envOf, pool, projectOf, rt } from '../../app/world.js';
 import { addMessage } from '../../app/sessions.js';
+import Icon from '../Icon.jsx';
 
 /* The engine's counters of a VM: { stats, rate } (instructions a second). */
 function useEngine(env) {
@@ -53,10 +54,10 @@ function EnvList({ p, mine }) {
                 <span className="es">{bits.filter(Boolean).join(' · ')}</span>
                 <div className="eb">
                     {e.kind === 'vm' && e.status === 'ready' && (
-                        <button disabled={e.busy} onClick={() => e.pause().catch((err) => addMessage('problem', `Could not pause ${e.label}: ${err.message}`))}>Pause</button>
+                        <button disabled={e.busy} onClick={() => e.pause().catch((err) => addMessage('problem', `Could not pause ${e.label}: ${err.message}`))}><Icon name="pause" size={12} />Pause</button>
                     )}
                     {e.kind === 'vm' && (e.vm || e.saved || e.status === 'paused') && (
-                        <button className="danger" title="Stop it and delete its saved state; the workspace stays" disabled={e.busy} onClick={del}>Delete</button>
+                        <button className="danger" title="Stop it and delete its saved state; the workspace stays" disabled={e.busy} onClick={del}><Icon name="trash" size={12} />Delete</button>
                     )}
                 </div>
             </div>
@@ -132,12 +133,12 @@ export default function MachinePane() {
             <dl id="vmStats" className="kvs">{rows.map(([k, v]) => [<dt key={`${k}-t`}>{k}</dt>, <dd key={`${k}-d`}>{v}</dd>])}</dl>
             <div className="sysbar">
                 {vm && <button id="saveState" onClick={save} disabled={env.status !== 'ready' || !env.fingerprint}
-                    title="Save the running VM, so using it again (or reloading the page) resumes from here">Save state</button>}
+                    title="Save the running VM, so using it again (or reloading the page) resumes from here"><Icon name="save" size={12} />Save state</button>}
                 {vm && <button id="pauseEnv" onClick={pause} disabled={env.status !== 'ready' || env.busy}
-                    title={env.busy ? 'An agent is working in it' : 'Save the VM\'s state and stop it, to free memory; the next tool call resumes it'}>Pause</button>}
+                    title={env.busy ? 'An agent is working in it' : 'Save the VM\'s state and stop it, to free memory; the next tool call resumes it'}><Icon name="pause" size={12} />Pause</button>}
                 <button id="freshBoot" onClick={fresh} disabled={env.busy}
                     title={vm ? 'Stop the VM and forget its saved state: the next tool call boots it from scratch'
-                        : 'Forget every shell\'s directory and variables in this project\'s bash.js'}>{vm ? 'Fresh boot' : 'Reset shells'}</button>
+                        : 'Forget every shell\'s directory and variables in this project\'s bash.js'}><Icon name={vm ? 'boot' : 'reload'} size={12} />{vm ? 'Fresh boot' : 'Reset shells'}</button>
             </div>
             <h2>The project&apos;s environments</h2>
             <p className="hint">Chats of a project that pick the same environment share it, each in its own shell. A project runs

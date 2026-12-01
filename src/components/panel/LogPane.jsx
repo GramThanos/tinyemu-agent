@@ -13,6 +13,7 @@ import { fmt, S, seconds } from '../../app/state.js';
 import { ensureChatShape, LOG_FORMAT, shownExchanges, USAGE_COLUMNS, usageTotal } from '../../app/stats.js';
 import { addMessage, saveChatSoon, ses } from '../../app/sessions.js';
 import { changed } from '../../app/agents.js';
+import Icon from '../Icon.jsx';
 
 const PREVIEW = {
     start: (e) => (e.agent === 'main' ? `${e.model || ''}` : `${e.resumed ? '(resumed) ' : ''}${e.description || ''}`),
@@ -168,9 +169,9 @@ export default function LogPane() {
                 <span id="logCount">{`${exchanges.length.toLocaleString()} exchange${exchanges.length === 1 ? '' : 's'}`
                     + (S.importedLog ? ' · imported from a file' : '')}</span>
                 <button id="logExport" disabled={!exchanges.length} onClick={exportLog}
-                    title="Save every exchange of this conversation, and the conversation itself, as a JSON file">Export</button>
-                <button id="logImport" onClick={() => pick.current.click()} title="Open an exported log; it can also restore that conversation">Import</button>
-                <button id="logClear" disabled={!exchanges.length} onClick={clear} title="Empty the log (the conversation goes on)">Clear</button>
+                    title="Save every exchange of this conversation, and the conversation itself, as a JSON file"><Icon name="download" size={12} />Export</button>
+                <button id="logImport" onClick={() => pick.current.click()} title="Open an exported log; it can also restore that conversation"><Icon name="upload" size={12} />Import</button>
+                <button id="logClear" disabled={!exchanges.length} onClick={clear} title="Empty the log (the conversation goes on)"><Icon name="trash" size={12} />Clear</button>
                 <input id="logPick" ref={pick} type="file" accept=".json,application/json" hidden
                     onChange={(e) => { const file = e.target.files[0]; e.target.value = ''; if (file) importLog(file); }} />
             </div>

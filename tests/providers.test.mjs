@@ -14,6 +14,7 @@ import { callIndex, errorMessage, listOpenAIModels, mergeDetails, OpenAICompatPr
 import { addModel, applyListing, baseURLOf, canAddModels, Connections, listModels, removeModel, modelSettingsShape, modelTuning, offeredModels, PROVIDER_TYPES, providerShape, typeOf } from '../js/providerStore.js';
 import { ClaudeProvider } from '../js/providers/claude.js';
 import { WebLLMProvider } from '../js/providers/webllm.js';
+import { extraBodyShape, mergeExtraBody, parseExtraBody, renderExtraBody } from '../js/extraBody.js';
 
 let passed = 0;
 async function test(name, fn) {
@@ -194,9 +195,9 @@ await test("a model's own settings: kept in range, over the listing, through lis
     const p = providerShape({ type: 'openai', apiKey: 'k', models: [{ id: 'g', label: 'G (g)', contextWindow: 128000 }], enabled: ['g'],
         modelSettings: { g: { contextWindow: 64000, maxOutput: 4096, temperature: 0.5, label: 'Mine' }, bad: { x: 1 } } });
     assert.deepEqual(Object.keys(p.modelSettings), ['g']);
-    assert.deepEqual(modelTuning(p, 'g'), { contextWindow: 64000, maxOutput: 4096, temperature: 0.5, windowSet: true, tokenField: 'max_completion_tokens' });
+    assert.deepEqual(modelTuning(p, 'g'), { contextWindow: 64000, maxOutput: 4096, temperature: 0.5, windowSet: true, tokenField: 'max_completion_tokens', extraBody: null });
     assert.deepEqual(modelTuning(providerShape({ type: 'groq', models: [{ id: 'x', contextWindow: 8000 }] }), 'x'),
-        { contextWindow: 8000, maxOutput: null, temperature: null, windowSet: false, tokenField: 'max_tokens' });
+        { contextWindow: 8000, maxOutput: null, temperature: null, windowSet: false, tokenField: 'max_tokens', extraBody: null });
     assert.deepEqual(offeredModels([p]).map((m) => [m.label, m.contextWindow]), [['Mine', 64000]]);
 });
 
@@ -275,6 +276,66 @@ await test('Claude and in-browser models take the response size, and their forks
     assert.deepEqual([w.maxOutput, w.temperature, w.contextWindow], [512, 0.9, 4096]);
     w.setTuning({});
     assert.deepEqual([w.maxOutput, w.temperature, w.contextWindow], [2048, 0.2, 8192]);
+});
+
+await test('extra request fields: kept only as a JSON object, variables filled, unset ones dropped, objects merged', () => {
+    assert.equal(parseExtraBody(''), null);
+    assert.equal(parseExtraBody('{}'), null);
+    assert.throws(() => parseExtraBody('{ nope'), /not JSON/);
+    assert.throws(() => parseExtraBody('[1]'), /JSON object/);
+    assert.throws(() => parseExtraBody('{"messages": []}'), /sets messages itself/);
+    assert.throws(() => parseExtraBody({ a: 'x'.repeat(5000) }), /at most/);
+    assert.deepEqual(extraBodyShape('{"a":1}'), { a: 1 });
+    assert.equal(extraBodyShape('[1]'), null);
+    const tpl = { params: { num_ctx: '{{VAR_CONTEXT_WINDOW}}', num_predict: '{{VAR_MAX_OUTPUT}}', tag: 'm={{VAR_MODEL_ID}}', t: '{{VAR_TEMPERATURE}}' },
+        keep: [1, '{{VAR_EFFORT}}', true], typo: '{{VAR_NOPE}}', n: null };
+    assert.deepEqual(renderExtraBody(tpl, { CONTEXT_WINDOW: 32768, MAX_OUTPUT: null, MODEL_ID: 'qwen', TEMPERATURE: 0, EFFORT: '' }),
+        { params: { num_ctx: 32768, tag: 'm=qwen', t: 0 }, keep: [1, true], n: null });
+    assert.deepEqual(mergeExtraBody({ params: { a: 1, b: 2 }, x: 1 }, { params: { b: 3 }, x: [2] }), { params: { a: 1, b: 3 }, x: [2] });
+    // A provider's, with a model's over it; in-browser models have none.
+    const p = providerShape({ type: 'custom', baseURL: 'http://localhost:1/v1', extraBody: { params: { num_ctx: 1, keep_alive: '5m' } },
+        modelSettings: { m: { extraBody: '{"params":{"num_ctx":"{{VAR_CONTEXT_WINDOW}}"}}' } } });
+    assert.deepEqual(modelTuning(p, 'm').extraBody, { params: { num_ctx: '{{VAR_CONTEXT_WINDOW}}', keep_alive: '5m' } });
+    assert.deepEqual(modelTuning(p, 'other').extraBody, { params: { num_ctx: 1, keep_alive: '5m' } });
+    assert.deepEqual(providerShape(JSON.parse(JSON.stringify(p))).extraBody, p.extraBody);
+    assert.equal(providerShape({ type: 'webllm', extraBody: { a: 1 } }).extraBody, undefined);
+    assert.equal(providerShape({ type: 'openai', extraBody: '[bad]' }).extraBody, undefined);
+});
+
+await test('extra request fields reach the requests of both wire formats, and forks and retunes keep them', async () => {
+    const seen = [];
+    globalThis.fetch = fakeStream([delta({ content: 'ok' }), '[DONE]'], seen);
+    const cfg = providerShape({ id: 'o', type: 'custom', baseURL: 'http://localhost:1/v1', models: [{ id: 'm', contextWindow: 100000 }], enabled: ['m'],
+        extraBody: { params: { num_ctx: '{{VAR_CONTEXT_WINDOW}}', num_predict: '{{VAR_MAX_OUTPUT}}' }, max_tokens: 7 },
+        modelSettings: { m: { contextWindow: 32768 } } });
+    const c = new Connections({ providers: () => [cfg], effort: () => '' });
+    const conv = await c.conversation({ provider: 'o', model: 'm' }, { system: 's', tools: [] });
+    conv.addUser('hi');
+    await run(conv);
+    // An unset variable drops its field; a field of the user's wins over the page's.
+    assert.deepEqual(seen[0].body.params, { num_ctx: 32768 });
+    assert.equal(seen[0].body.max_tokens, 7);
+    assert.equal(seen[0].body.model, 'm');
+    cfg.modelSettings = { m: { maxOutput: 900, extraBody: { params: { num_ctx: 4096 } } } };
+    await c.retune({ provider: 'o', model: 'm' }, [conv]);
+    const f = conv.fork({ system: 's', tools: [] });
+    f.addUser('again');
+    await run(f);
+    assert.deepEqual(seen[1].body.params, { num_ctx: 4096, num_predict: 900 });
+    // Claude's: the SDK sends the params as the body.
+    const cl = new ClaudeProvider({ apiKey: 'k', model: 'cm', system: 's', tools: [], contextWindow: 200000 });
+    cl.setTuning({ extraBody: { metadata: { user_id: '{{VAR_MODEL_ID}}' }, top_k: '{{VAR_NOPE}}' } });
+    let params = null;
+    cl.Anthropic = { APIError: Error, APIUserAbortError: Error };
+    cl.client = { beta: { messages: { stream: (p) => {
+        params = p;
+        return { on() {}, finalMessage: async () => ({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} }) };
+    } } } };
+    cl.addUser('hi');
+    await run(cl);
+    assert.deepEqual(params.metadata, { user_id: 'cm' });
+    assert.ok(!('top_k' in params));
+    assert.equal(params.max_tokens, 64000);
 });
 
 console.log(process.exitCode ? `some tests FAILED (${passed} passed)` : `all ${passed} tests passed`);

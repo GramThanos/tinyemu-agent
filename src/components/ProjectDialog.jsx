@@ -17,6 +17,7 @@ import { checkEnvRows, deleteProject, openProjectChat, saveProject } from '../ap
 import { closeProject } from '../app/dialogs.js';
 import { showPanel } from '../app/layout.js';
 import Modal from './Modal.jsx';
+import Icon from './Icon.jsx';
 
 let rowSeq = 0;
 
@@ -56,7 +57,7 @@ function Form({ p }) {
     const links = p ? rt(p).links.links : [];
     return (
         <>
-            <div className="dlg-head"><h2 id="projTitle">{p ? p.name : 'New project'}</h2><button className="ghost" aria-label="Close" onClick={closeProject}>×</button></div>
+            <div className="dlg-head"><h2 id="projTitle">{p ? p.name : 'New project'}</h2><button className="ghost" aria-label="Close" onClick={closeProject}><Icon name="close" /></button></div>
             <div className="dlg-pane page">
                 <label className="field"><span>Name</span><input id="projName" maxLength={80} autoComplete="off" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></label>
                 <h2>New chats start with</h2>
@@ -93,9 +94,9 @@ function Form({ p }) {
                             ))}
                 </div>
                 <div className="row">
-                    <button type="button" disabled={!p} onClick={() => toFiles('focus-files-link')}>Link folder</button>
-                    <button type="button" disabled={!p} onClick={() => toFiles('focus-files-pick')}>Upload files</button>
-                    <button type="button" disabled={!p} onClick={() => toFiles(null)}>Open in the Files panel</button>
+                    <button type="button" disabled={!p} onClick={() => toFiles('focus-files-link')}><Icon name="link" size={12} />Link folder</button>
+                    <button type="button" disabled={!p} onClick={() => toFiles('focus-files-pick')}><Icon name="upload" size={12} />Upload files</button>
+                    <button type="button" disabled={!p} onClick={() => toFiles(null)}><Icon name="folder" size={12} />Open in the Files panel</button>
                 </div>
                 <h2>Environment variables</h2>
                 <p className="hint">Set in every shell the agents&apos; commands run in (sub-agents&apos; too), at the start of each command,
@@ -106,15 +107,15 @@ function Form({ p }) {
                             <input placeholder="NAME" value={r.k} spellCheck={false} aria-label="Variable name" className={check.bad.has(i) ? 'bad' : undefined}
                                 onChange={(e) => setRow(r.id, { k: e.target.value })} />
                             <input placeholder="value" value={r.v} spellCheck={false} aria-label="Value" onChange={(e) => setRow(r.id, { v: e.target.value })} />
-                            <button type="button" title="Remove this variable" onClick={() => setRows(rows.filter((x) => x.id !== r.id))}>×</button>
+                            <button type="button" title="Remove this variable" aria-label="Remove this variable" onClick={() => setRows(rows.filter((x) => x.id !== r.id))}><Icon name="close" size={12} /></button>
                         </div>
                     ))}
                 </div>
                 <p className="hint" id="envNote">{check.problems.length ? `Can't save: ${check.problems.join('; ')}.` : ''}</p>
-                <div className="row"><button id="envAdd" type="button" title="Add a variable" onClick={() => setRows([...rows, { id: ++rowSeq, k: '', v: '' }])}>Add variable</button></div>
+                <div className="row"><button id="envAdd" type="button" title="Add a variable" onClick={() => setRows([...rows, { id: ++rowSeq, k: '', v: '' }])}><Icon name="add" size={12} />Add variable</button></div>
             </div>
             <div className="dlg-foot">
-                {p && S.projects.length > 1 && <button className="danger" type="button" onClick={() => deleteProject(p)}>Delete project</button>}
+                {p && S.projects.length > 1 && <button className="danger" type="button" onClick={() => deleteProject(p)}><Icon name="trash" size={12} />Delete project</button>}
                 <span className="spacer" />
                 <button type="button" onClick={closeProject}>Cancel</button>
                 <button className="primary" type="button" disabled={check.problems.length > 0} onClick={save}>Save</button>

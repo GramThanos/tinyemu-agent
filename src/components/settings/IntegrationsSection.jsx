@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTopics } from '../../app/store.js';
 import { S } from '../../app/state.js';
 import { addMcpServer, mcp, removeMcpServer, saveMcp } from '../../app/mcpServers.js';
+import Icon from '../Icon.jsx';
 
 const STATUS = { off: 'off', connecting: 'connecting…', ready: 'connected', failed: 'failed' };
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
@@ -62,7 +63,7 @@ function McpCard({ s, focus }) {
                     <span className={`sdot ${status}`} />
                     {STATUS[status] + (status === 'ready' ? `, ${st.tools.length} tool${st.tools.length === 1 ? '' : 's'}` : '')}
                 </span>
-                <button type="button" className="danger" onClick={remove}>Remove</button>
+                <button type="button" className="danger" onClick={remove}><Icon name="trash" size={12} />Remove</button>
             </div>
             <div className="pfields">
                 <span className="pnote">Name</span>
@@ -80,15 +81,15 @@ function McpCard({ s, focus }) {
                                     onChange={(e) => setRow(r.id, { k: e.target.value })} onBlur={() => saveHeaders()} />
                                 <input type="password" autoComplete="off" placeholder="Bearer …" value={r.v} aria-label="Header value"
                                     onChange={(e) => setRow(r.id, { v: e.target.value })} onBlur={() => saveHeaders()} />
-                                <button type="button" title="Remove this header" onClick={() => {
+                                <button type="button" title="Remove this header" aria-label="Remove this header" onClick={() => {
                                     const next = rows.filter((x) => x.id !== r.id);
                                     setRows(next);
                                     saveHeaders(next);
-                                }}>×</button>
+                                }}><Icon name="close" size={12} /></button>
                             </div>
                         ))}
                     </div>
-                    <button type="button" onClick={() => setRows([...rows, { id: ++rowSeq, k: '', v: '' }])}>Add header</button>
+                    <button type="button" onClick={() => setRows([...rows, { id: ++rowSeq, k: '', v: '' }])}><Icon name="add" size={12} />Add header</button>
                     <span className="pnote bad">{bad}</span>
                 </div>
             </div>
@@ -133,7 +134,7 @@ export default function IntegrationsSection() {
                     headers it needs, then Connect.</p>}
                 {S.mcpServers.map((s) => <McpCard key={s.id} s={s} focus={focus === s.id} />)}
             </div>
-            <div className="row"><button id="mcpAdd" type="button" onClick={() => setFocus(addMcpServer().id)}>Add server</button></div>
+            <div className="row"><button id="mcpAdd" type="button" onClick={() => setFocus(addMcpServer().id)}><Icon name="add" size={12} />Add server</button></div>
         </div>
     );
 }

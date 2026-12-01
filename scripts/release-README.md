@@ -39,7 +39,7 @@ needs a hard reload (Ctrl+Shift+R).
 ## Licences
 
 The page is GPL-3.0-or-later ([LICENSE](LICENSE)), as is jsLab's runtime in
-it; bash.js, React and xterm.js are MIT (`LICENSES/` has each part's licence), and so is TinyEMU's
+it; bash.js, React, xterm.js and the pixelarticons icons are MIT (`LICENSES/` has each part's licence), and so is TinyEMU's
 emulator, loaded from its own site. The guest systems are none of these: each is a
 TinyEMU-distros build whose Linux kernel is GPL-2.0 (as are Alpine's BusyBox and
 much of Debian's userland), and whose other packages carry their own licences; the

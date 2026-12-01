@@ -41,7 +41,7 @@ Three layers:
 | `js/context.js` | Context engineering: its settings, presets, what a compaction carries, the memory prompt |
 | `js/tools.js` | Tool definitions and `createTools`: validation, shells, page-served files, per-file order, policies, ask_user, to-dos |
 | `js/environments.js` | `EnvironmentPool`, `ProjectEnvs`, `Environment` (bash.js or a VM), `createJsBridge` |
-| `js/providerStore.js`, `js/providers/*.js` | Providers, presets, per-model settings, `Connections`; one file per wire format; `history.js` edits any of them by turns |
+| `js/providerStore.js`, `js/providers/*.js`, `js/extraBody.js` | Providers, presets, per-model settings, `Connections`; one file per wire format; `history.js` edits any of them by turns; the user's extra request fields |
 | `js/modes.js`, `js/mcp.js`, `js/skills.js`, `js/projects.js`, `js/volumes.js` | Modes; MCP client and hub; skills; project records and storage keys; `VolumeHost` |
 | `js/GuestBridge.js`, `js/bashjs.js`, `js/LinkedFolders.js` | The guest channel; bash in bash.js; linked folders |
 | `js/figures.js`, `js/compaction.js`, `js/chats.js`, `js/pause.js`, `js/keepAwake.js`, `js/distros.js`, `js/zip.js` | Figures; compaction helpers; chat store; the pause-aware clock; keeping the page awake; where machines come from; zips |
@@ -318,6 +318,11 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   they accept (`max_completion_tokens` for OpenAI; Claude refuses `temperature` with
   thinking). A model's own settings come through `setTuning` and win over Settings →
   Context's window.
+- **Extra request fields go in last** (`withExtraBody`), filled from the provider's
+  current settings at each request, so a retune applies. A placeholder with no value
+  drops its field (send nothing that isn't set). They never replace `PROTECTED` fields;
+  a new field the page must own goes there. A new variable goes in `EXTRA_BODY_VARS`
+  and in each provider's call, and README.
 - **A preset must allow the page (CORS):** check its preflight and that its error
   answers carry `Access-Control-Allow-Origin`.
 - **API keys go only to their provider,** in a header, never a URL. `?baseURL=` is
@@ -377,6 +382,11 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   size only at boot. Fix live resizing in TinyEMU/jsLab, not here.
 - **Dialogs and menus are the page's own** (`Modal` over `<dialog>`, `openMenu`,
   `choose`); no library.
+- **Icons go through `Icon.jsx`** (`<Icon name size label />`): pixelarticons' free
+  set, each imported by its own file (`pixelarticons/react/X.js`, never the index,
+  which pulls in all of them). Add a name to `ICONS` for a new one. An icon-only
+  button keeps its `aria-label`; an icon beside text is aria-hidden. Its button gets
+  `inline-flex` from a zero-specificity rule, so a rule that sets `display` wins.
 
 ### Saved state (snapshots)
 - **A snapshot is the WASM memory plus TinyEMU's file-buffer table;** machine state

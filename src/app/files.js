@@ -132,21 +132,24 @@ class FileModel {
         this.changed();
     }
 
-    /* The rows to draw: folders first, then files; ".." first below the root. */
+    /* The rows to draw: "." and "..", then folders, then files. At the root ".."
+       leads nowhere (the workspace is the whole volume), so it is shown inert. */
     rows() {
         const sorted = [...(this.entries || [])].sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
-        if (this.path !== '/') sorted.unshift({ name: '..', dir: true, up: true });
+        const top = this.path === '/';
+        sorted.unshift({ name: '.', dir: true, self: true }, { name: '..', dir: true, up: true, top });
         return sorted.map((e) => {
-            const full = e.up ? parentOf(this.path) : join(this.path, e.name);
-            const link = !e.up && e.dir ? this.links?.at(full) : null;
+            const full = e.self ? this.path : e.up ? parentOf(this.path) : join(this.path, e.name);
+            const link = !e.up && !e.self && e.dir ? this.links?.at(full) : null;
             // A folder still being linked or copied in shows a spinner, not its icon.
-            const busy = e.up ? null : this.busy.get(full) || (this.links?.linking?.has(full) ? 'linking…' : null);
+            const busy = e.up || e.self ? null : this.busy.get(full) || (this.links?.linking?.has(full) ? 'linking…' : null);
             return { ...e, full, link, busy };
         });
     }
 
     go(row) {
-        if (row.up) this.open(parentOf(this.path));
+        if (row.self) this.refresh();
+        else if (row.up) { if (!row.top) this.open(parentOf(this.path)); }
         else if (row.dir) this.open(row.full);
         else this._preview(row.full);
     }

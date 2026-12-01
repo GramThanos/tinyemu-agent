@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { DATA_ACTIONS, dataBusy, dataStats } from '../../app/data.js';
+import Icon from '../Icon.jsx';
 
 const BUTTONS = [
     ['workspace', null, 'Delete everything in the open chat\'s project\'s /workspace, and unlink its linked folders'],
@@ -38,7 +39,7 @@ export default function DataSection() {
     const disabled = { skills: stats && !stats.hasSkills, states: stats && !stats.hasStates };
     return (
         <div id="setData" className="dlg-pane page" role="tabpanel">
-            <h2>Data <button id="dataRefresh" title="Count again" onClick={refresh}>Refresh</button></h2>
+            <h2>Data <button id="dataRefresh" title="Count again" onClick={refresh}><Icon name="reload" size={12} />Refresh</button></h2>
             <p className="hint">What this page keeps in this browser. Each button asks first; none of them touches the folders
                 on your computer that are linked into a workspace (they are only unlinked).</p>
             <dl id="dataStats" className="kvs">{stats?.rows.map(([k, v]) => [<dt key={`${k}-t`}>{k}</dt>, <dd key={`${k}-d`}>{v}</dd>])}</dl>

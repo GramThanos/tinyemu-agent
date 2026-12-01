@@ -15,6 +15,7 @@ import { setSettings, settings } from '../../app/settings.js';
 import { skills } from '../../app/world.js';
 import { readEntry } from '../../app/files.js';
 import { skillsNote } from '../../app/dialogs.js';
+import Icon from '../Icon.jsx';
 
 const SKILL_PREVIEW_MAX = 2 * 1024 * 1024;
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
@@ -56,7 +57,7 @@ function SkillView({ id, onBack }) {
     return (
         <div id="skillView">
             <div id="skillViewBar">
-                <button id="skillBack" title="Back to the list of skills" onClick={onBack}>← Skills</button>
+                <button id="skillBack" title="Back to the list of skills" onClick={onBack}><Icon name="back" size={12} />Skills</button>
                 <span id="skillViewName">{`${SKILLS_DIR}/${id}`}</span>
             </div>
             <div id="skillViewBody">
@@ -124,7 +125,7 @@ export default function SkillsSection() {
             {open ? <SkillView id={open} onBack={back} /> : <>
                 <div id="skillsBar">
                     <span id="skillsHint">One library for every project, at <code>/agent/skills</code> in each environment. Type <code>@</code> in a message to pick one to include; untick one to keep it from the agent.</span>
-                    <button id="skillsImport" title="Import a skill folder, or a folder of skill folders (or drop them here)" onClick={() => pick.current.click()}>Import folder</button>
+                    <button id="skillsImport" title="Import a skill folder, or a folder of skill folders (or drop them here)" onClick={() => pick.current.click()}><Icon name="upload" size={12} />Import folder</button>
                     <input id="skillsPick" ref={pick} type="file" webkitdirectory="" multiple hidden onChange={(e) => {
                         const items = [...e.target.files].map((file) => ({ rel: file.webkitRelativePath || file.name, file }));
                         e.target.value = '';
@@ -152,7 +153,7 @@ export default function SkillsSection() {
                                 </label>
                                 <div className="sbuttons">
                                     <button title={`Show ${SKILLS_DIR}/${s.id}/SKILL.md and the skill's files`} onClick={() => setOpen(s.id)}>Open</button>
-                                    <button title={`Delete ${SKILLS_DIR}/${s.id}`} onClick={del}>Delete</button>
+                                    <button title={`Delete ${SKILLS_DIR}/${s.id}`} onClick={del}><Icon name="trash" size={12} />Delete</button>
                                 </div>
                                 <div className="sdesc">{s.description || '(no description in its SKILL.md)'}</div>
                             </div>

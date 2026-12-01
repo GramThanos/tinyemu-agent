@@ -24,6 +24,13 @@ button.danger { color: var(--bad); }
 label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 code { font: 12px var(--mono); }
 a { color: var(--link); }
+/* pixelarticons (Icon.jsx): drawn on a 24 px grid; crispEdges keeps small sizes from blurring. */
+.icon { width: 16px; height: 16px; flex-shrink: 0; vertical-align: -3px; shape-rendering: crispEdges; }
+.icon.i12 { width: 12px; height: 12px; vertical-align: -1px; }
+.icon.i24 { width: 24px; height: 24px; }
+.icon.i48 { width: 48px; height: 48px; }
+/* No specificity: a rule that sets a button's display (flex rows, ellipsis) still wins. */
+:where(button:has(> .icon)) { display: inline-flex; align-items: center; gap: 6px; }
 
 /* The sidebar and panel widths are variables the resize handles set (layout.sideW, layout.panelW). */
 #app { height: 100%; display: grid; grid-template-columns: var(--side-w, 268px) minmax(0, 1fr) auto; }
@@ -51,7 +58,7 @@ a { color: var(--link); }
 .proj-row { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 6px; border-radius: 7px; color: var(--muted); }
 .proj-row:hover { background: #1d1d1b; }
 .proj-row.current { color: var(--text); }
-.proj-row .twist { width: 18px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
+.proj-row .twist { width: 18px; padding: 0; justify-content: center; border: 0; background: none; color: var(--muted); font-size: 12px; }
 .proj-row .pname { flex: 1; min-width: 0; padding: 2px 0; border: 0; background: none; color: inherit; text-align: left; font-weight: 600; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .proj-row .pname:hover { background: none !important; }
 .proj-row .pbtn { padding: 0 6px; border: 0; background: none; color: var(--faint); font-size: 14px; line-height: 20px; opacity: 0; }
@@ -62,12 +69,12 @@ a { color: var(--link); }
 .crow { display: flex; align-items: center; gap: 4px; border-radius: 7px; padding: 0 4px 0 8px; min-height: 28px; color: #c9c6bf; }
 .crow:hover { background: #1f1f1d; }
 .crow[aria-current=true] { background: var(--surface2); color: var(--text); }
-.crow .cname { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none !important; color: inherit; text-align: left; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.crow .cname { display: block; flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none !important; color: inherit; text-align: left; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .crow.sub { margin-left: 12px; min-height: 24px; }
 .crow.sub .cname { font-size: 12px; font-style: italic; color: var(--muted); }
 .crow .cbusy { float: none; width: 10px; height: 10px; margin: 0; border-width: 2px; flex-shrink: 0; }
-.crow .cmark { color: var(--warn); font-weight: 700; font-size: 12px; }
-.crow .cstate { font-size: 11px; }
+.crow .cmark { display: flex; color: var(--warn); }
+.crow .cstate { display: flex; }
 .crow .cstate.failed { color: var(--bad); }
 .crow .cstate.done { color: var(--ok); }
 .crow .cclose { padding: 0 5px; border: 0; background: none; color: var(--faint); opacity: 0; }
@@ -143,6 +150,8 @@ details.compaction { color: var(--muted); font-size: 12px; }
 details.compaction summary { font-family: system-ui, sans-serif; }
 summary { cursor: pointer; padding: 6px 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 12px/1.45 var(--mono); }
 summary .name { color: var(--accent2); font-weight: 600; }
+summary .ticon { margin-right: 5px; color: var(--muted); }
+details.failed summary .ticon { color: var(--bad); }
 summary .tstat { float: right; margin-left: 8px; color: var(--muted); font-size: 11px; }
 summary .tshell { color: var(--warn); }
 summary .tbtn { float: right; margin: -1px 0 0 6px; padding: 0 6px; font: 11px system-ui, sans-serif; line-height: 16px; }
@@ -170,7 +179,7 @@ details pre.input { color: var(--muted); }
 .chip .dot.failed { background: var(--bad); }
 .chip .lbl { overflow: hidden; text-overflow: ellipsis; }
 #effortField select { padding: 2px 6px; border-radius: 999px; font-size: 12px; background: var(--surface2); }
-#send { width: 34px; height: 34px; padding: 0; border-radius: 50%; background: var(--accent); border-color: var(--accent); color: #1b1310; font-size: 16px; font-weight: 700; }
+#send { justify-content: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; background: var(--accent); border-color: var(--accent); color: #1b1310; font-size: 16px; font-weight: 700; }
 #send.stop { background: var(--surface2); border-color: var(--line2); color: var(--text); font-size: 12px; }
 #send.append { width: auto; padding: 0 12px; border-radius: 999px; font-size: 12px; }
 #askBox { max-height: 45vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
@@ -185,6 +194,7 @@ details pre.input { color: var(--muted); }
 #askBox .askbar { display: flex; gap: 8px; align-items: center; }
 #askBox .askbar .go { border-color: var(--accent); }
 .welcome { margin: auto; max-width: 560px; padding: 24px; text-align: center; color: var(--muted); }
+.welcome .wicon { display: block; margin: 0 auto 12px; color: var(--accent); }
 .welcome h2 { margin: 0 0 8px; color: var(--text); font-size: 22px; font-weight: 600; }
 .welcome p { margin: 6px 0; }
 
@@ -193,7 +203,7 @@ details pre.input { color: var(--muted); }
 .menu .mgroup { padding: 6px 9px 3px; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
 .menu button { display: flex; width: 100%; gap: 8px; align-items: flex-start; padding: 6px 9px; border: 0; border-radius: 7px; background: none; text-align: left; }
 .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--surface2); outline: none; }
-.menu button .ck { width: 14px; color: var(--accent); flex-shrink: 0; }
+.menu button .ck { display: flex; width: 14px; padding-top: 3px; color: var(--accent); flex-shrink: 0; }
 .menu button .mt { flex: 1; min-width: 0; }
 .menu button small { display: block; color: var(--muted); font-size: 11px; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
@@ -211,6 +221,7 @@ details pre.input { color: var(--muted); }
 [role=tablist] { display: flex; gap: 2px; }
 [role=tab] { padding: 3px 10px; border: 1px solid transparent; border-radius: 7px; background: none; color: var(--muted); font-size: 12px; }
 [role=tab][aria-selected=true] { background: var(--surface2); color: var(--text); border-color: var(--line2); }
+#panelBar [role=tab] { gap: 5px; }
 #panelEnv { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; }
 #consolePane, #filesPane, #machinePane, #logPane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* Settings → Skills fills the dialog: the list (or one skill's files) scrolls, not the section. */
@@ -240,6 +251,8 @@ details pre.input { color: var(--muted); }
 .file:hover, .file:focus-visible { background: #20201e; outline: none; }
 .file input[type=checkbox], #filesAll { width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
 #filesDeleteSelected { color: var(--bad); }
+.file .ficon { color: var(--muted); }
+.file.dir .ficon { color: var(--link); }
 .file .fname { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .file.dir .fname { color: var(--link); }
 .file .meta { color: var(--muted); font-size: 11px; text-align: right; }
@@ -247,6 +260,8 @@ details pre.input { color: var(--muted); }
 .file .fsave { padding: 0 5px; font-size: 11px; line-height: 16px; background: none; border: 1px solid transparent; color: var(--muted); }
 .file .fsave:hover, .file .fsave:focus-visible { border-color: var(--line2); color: var(--text); }
 #filesPane.dropping #filesList, #setSkills.dropping #skillsList { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.file.inert { cursor: default; opacity: .45; }
+.file.inert:hover { background: none; }
 .file.drop-target { background: #3a2e27; }
 .files-empty { padding: 12px; color: var(--muted); font: 12px system-ui, sans-serif; }
 #filePreview { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
@@ -379,7 +394,9 @@ dialog.big[open] { display: flex; flex-direction: column; }
 .dlg-head h2 { flex: 1; margin: 0; font-size: 15px; }
 .dlg-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 170px minmax(0, 1fr); }
 .dlg-nav { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; border-right: 1px solid var(--line); }
-.dlg-nav [role=tab] { text-align: left; padding: 6px 10px; font-size: 13px; }
+.dlg-nav [role=tab] { text-align: left; padding: 6px 10px; font-size: 13px; gap: 8px; }
+.dlg-nav [role=tab] .icon { color: var(--faint); }
+.dlg-nav [role=tab][aria-selected=true] .icon { color: var(--accent); }
 .dlg-pane { overflow: auto; padding: 4px 18px 18px; }
 dialog.choice { max-width: 460px; padding: 16px 18px; font: 13px/1.45 system-ui, sans-serif; }
 dialog.choice h3 { margin: 0 0 6px; font-size: 15px; }
@@ -403,7 +420,7 @@ dialog.choice .choices button small { display: block; color: var(--muted); font-
 .provider .phead { display: flex; gap: 8px; align-items: center; }
 .provider .phead b { flex: 1; }
 .provider .pfields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; align-items: center; margin: 8px 0; font-size: 12px; }
-.provider .pfields input { width: 100%; }
+.provider .pfields input, .provider .pfields textarea { width: 100%; }
 .provider .models { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; margin-top: 6px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; background: #1b1b19; }
 .provider .models label { font-size: 12px; color: var(--text); }
 .provider .models label small { color: var(--muted); }
@@ -432,7 +449,7 @@ dialog.choice .choices button small { display: block; color: var(--muted); font-
 .todos { display: flex; flex-direction: column; gap: 2px; margin: -2px 0 2px; font-size: 12px; }
 .todohead, .todosub { display: flex; gap: 8px; align-items: center; width: 100%; padding: 3px 6px; border: 0; border-radius: 7px; background: none; color: var(--muted); text-align: left; font-size: 12px; }
 .todohead:hover, .todosub:hover { background: var(--surface2) !important; color: var(--text); }
-.todohead .twist { width: 10px; color: var(--faint); }
+.todohead .twist { color: var(--faint); }
 .todohead .todocount { font-family: var(--mono); color: var(--accent2); }
 .todohead .todonow, .todosub { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .todosub { padding-left: 24px; font-style: italic; }
@@ -440,7 +457,8 @@ dialog.choice .choices button small { display: block; color: var(--muted); font-
 .todolist li { display: flex; gap: 8px; color: #c9c6bf; overflow-wrap: anywhere; }
 .todolist li.completed { color: var(--faint); text-decoration: line-through; }
 .todolist li.in_progress { color: var(--text); font-weight: 600; }
-.todolist .tmark { flex-shrink: 0; width: 12px; color: var(--accent2); }
+.todolist .tmark { display: flex; flex-shrink: 0; padding-top: 3px; color: var(--accent2); }
+.todolist li.completed .tmark { color: var(--faint); }
 
 /* ---- Settings → Modes ---- */
 .modelist { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
@@ -465,6 +483,8 @@ dialog.choice .choices button small { display: block; color: var(--muted); font-
 .modelset label { flex-direction: column; align-items: stretch; gap: 2px; font-size: 12px; color: var(--muted); }
 .modelset label small { color: var(--faint); font-size: 11px; }
 .modelset input { font-size: 12px; }
-.modelset input.bad { outline: 1px solid var(--bad); }
+.modelset input.bad, .modelset textarea.bad, .pfields textarea.bad { outline: 1px solid var(--bad); }
+.modelset label.wide { grid-column: 1 / -1; }
+.modelset textarea, .pfields textarea { font: 12px var(--mono); resize: vertical; }
 .modelset .row { grid-column: 1 / -1; }
 .modelset .row button { padding: 2px 10px; font-size: 12px; }

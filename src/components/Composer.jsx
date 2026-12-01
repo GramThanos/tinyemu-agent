@@ -22,6 +22,7 @@ import { openMenu, openSettings } from '../app/dialogs.js';
 import { showPanel } from '../app/layout.js';
 import AskForm from './AskForm.jsx';
 import Todos from './Todos.jsx';
+import Icon from './Icon.jsx';
 
 const PROMPT_HINT = 'Ask the agent to do something. Enter sends, Shift+Enter adds a line, @ picks a skill.';
 const MENTION_MAX = 8;
@@ -88,6 +89,7 @@ function ModeChip({ c, disabled }) {
         <button id="modePick" type="button" className="chip" aria-haspopup="menu" disabled={disabled}
             title={`${mode?.name || 'Mode'}: ${mode?.description || ''}\nHow the agent works in this chat: its instructions and its tools; click to change it`}
             onClick={(e) => open(e.currentTarget)}>
+            <Icon name="mode" size={12} />
             <span className="lbl">{mode?.name || 'mode'}</span>
         </button>
     );
@@ -117,6 +119,7 @@ function ModelChip({ c, disabled }) {
         <button id="modelPick" type="button" className="chip" aria-haspopup="menu" disabled={disabled}
             title={pick ? `${pickLabel(pick)}\nThe model this chat talks to; click to change it` : 'No model yet: set up a provider in Settings → Models'}
             onClick={(e) => modelMenu(e.currentTarget, c)}>
+            <Icon name="model" size={12} />
             <span className="lbl">{text}</span>
         </button>
     );
@@ -261,7 +264,7 @@ export default function Composer() {
                     <Effort c={c} disabled={sub} />
                     <span className="spacer" />
                     <button id="send" disabled={sub ? !s.running : !usable} title={sendTitle} aria-label={sendTitle}
-                        className={s.running ? (appending ? 'append' : 'stop') : ''}>{s.running ? (appending ? 'Append' : '■') : '↑'}</button>
+                        className={s.running ? (appending ? 'append' : 'stop') : ''}>{s.running ? (appending ? 'Append' : <Icon name="stop" />) : <Icon name="send" />}</button>
                 </div>
             </div>
         </form>

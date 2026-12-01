@@ -8,6 +8,7 @@
 'use strict';
 
 import { Connections, modelSettingsShape, offeredModels, ProviderStore } from '../../js/providerStore.js';
+import { parseExtraBody } from '../../js/extraBody.js';
 import { emit } from './store.js';
 import { mainChatOf, params, S } from './state.js';
 import { effortFor } from './settings.js';
@@ -73,9 +74,29 @@ export function setModelSettings(p, modelId, values) {
     p.modelSettings = { ...(p.modelSettings || {}) };
     if (shaped) p.modelSettings[modelId] = shaped; else delete p.modelSettings[modelId];
     const ok = saveProviders();
-    const pick = { provider: p.id, model: modelId };
-    const mine = [...S.sessions.values()].filter((s) => s.agent && sameModel(s.pick, pick)).map((s) => s.agent.provider);
-    connections.retune(pick, mine).then(() => emit('ui'));
+    retune(p, [modelId]);
+    return ok;
+}
+
+/* Chats on these models of a provider, and its loaded roots, take its settings from their next request. */
+function retune(p, modelIds) {
+    for (const model of modelIds) {
+        const pick = { provider: p.id, model };
+        const mine = [...S.sessions.values()].filter((s) => s.agent && sameModel(s.pick, pick)).map((s) => s.agent.provider);
+        connections.retune(pick, mine).then(() => emit('ui'));
+    }
+}
+
+/**
+ * Set the fields a provider adds to every request (JSON text, '' for none), under its
+ * models' own. Throws, changing nothing, when it isn't a JSON object.
+ * @returns false when this browser has no storage for them
+ */
+export function setProviderExtraBody(p, text) {
+    const v = parseExtraBody(text);
+    if (v) p.extraBody = v; else delete p.extraBody;
+    const ok = saveProviders();
+    retune(p, p.models.map((m) => m.id));
     return ok;
 }
 

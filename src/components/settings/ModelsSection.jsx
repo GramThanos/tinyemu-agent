@@ -6,10 +6,12 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { addModel, applyListing, canAddModels, listModels, MODEL_LIMITS, removeModel, PROVIDER_TYPES, providerShape, typeOf } from '../../../js/providerStore.js';
+import { addModel, applyListing, canAddModels, listModels, MODEL_LIMITS, removeModel, PROVIDER_TYPES, providerShape, takesExtraBody, typeOf } from '../../../js/providerStore.js';
+import { EXTRA_BODY_VARS, parseExtraBody } from '../../../js/extraBody.js';
 import { hasWebGPU } from '../../../js/providers/webllm.js';
 import { S, short } from '../../app/state.js';
-import { connections, localBaseURL, saveProviders, setModelSettings } from '../../app/models.js';
+import { connections, localBaseURL, saveProviders, setModelSettings, setProviderExtraBody } from '../../app/models.js';
+import Icon from '../Icon.jsx';
 
 const listing = new Map();   // provider id -> AbortController of its listing
 
@@ -20,12 +22,20 @@ function save() {
 /* What a reply may take when nothing is set, per wire format (js/providers). */
 const DEFAULT_OUTPUT = { claude: '64000', webllm: '2048', openai: 'server default' };
 
+/* Extra request fields as the user edits them: pretty JSON, or empty. */
+const extraText = (v) => (v ? JSON.stringify(v, null, 2) : '');
+const EXTRA_EXAMPLE = '{ "params": { "num_ctx": "{{VAR_CONTEXT_WINDOW}}" } }';
+const EXTRA_HINT = `${Object.keys(EXTRA_BODY_VARS).map((k) => `{{VAR_${k}}}`).join(', ')} are filled in; a field whose variable isn't set isn't sent.`;
+const EXTRA_TITLE = Object.entries(EXTRA_BODY_VARS).map(([k, v]) => `{{VAR_${k}}}: ${v}`).join('\n');
+const extraError = (text) => { try { parseExtraBody(text); return ''; } catch (e) { return e.message; } };
+
 /* One model's own settings, over what its provider listed: shown under its row. */
 function ModelSettings({ p, m, kind, onClose }) {
     const own = p.modelSettings?.[m.id] || {};
     const [v, setV] = useState({ label: own.label ?? '', contextWindow: own.contextWindow ?? '', maxOutput: own.maxOutput ?? '',
-        temperature: own.temperature ?? '' });
+        temperature: own.temperature ?? '', extraBody: extraText(own.extraBody) });
     const [note, setNote] = useState('');
+    const extraBad = kind === 'webllm' ? '' : extraError(v.extraBody);
     const bad = Object.entries(MODEL_LIMITS).filter(([k, [min, max]]) => {
         if (v[k] === '' || v[k] === null) return false;
         const n = Number(v[k]);
@@ -40,13 +50,13 @@ function ModelSettings({ p, m, kind, onClose }) {
         </label>
     );
     const save = () => {
-        if (bad.length) return;
+        if (bad.length || extraBad) return;
         setModelSettings(p, m.id, v);
         setNote('Saved: chats on this model use it from their next message.');
     };
     const reset = () => {
         setModelSettings(p, m.id, null);
-        setV({ label: '', contextWindow: '', maxOutput: '', temperature: '' });
+        setV({ label: '', contextWindow: '', maxOutput: '', temperature: '', extraBody: '' });
         setNote('Back to what the provider says.');
     };
     return (
@@ -58,11 +68,20 @@ function ModelSettings({ p, m, kind, onClose }) {
                 'tokens a reply may take, thinking included')}
             {kind !== 'claude' && field('temperature', 'Temperature', { type: 'number', min: 0, max: 2, step: 0.1, placeholder: kind === 'webllm' ? '0.2' : 'server default' },
                 '0 to 2; some reasoning models refuse it')}
+            {kind !== 'webllm' && (
+                <label className="wide">
+                    <span>Extra request fields</span>
+                    <textarea rows={3} spellCheck={false} value={v.extraBody} className={extraBad ? 'bad' : undefined} title={EXTRA_TITLE}
+                        placeholder={p.extraBody ? `over the provider's ${JSON.stringify(p.extraBody)}` : EXTRA_EXAMPLE}
+                        onChange={(e) => { setV({ ...v, extraBody: e.target.value }); setNote(''); }} />
+                    <small>a JSON object added to each request, merged over the provider's own; {EXTRA_HINT}</small>
+                </label>
+            )}
             <div className="row">
-                <button type="button" disabled={bad.length > 0} onClick={save}>Save</button>
+                <button type="button" disabled={bad.length > 0 || !!extraBad} onClick={save}>Save</button>
                 <button type="button" disabled={!p.modelSettings?.[m.id]} onClick={reset} title="Forget this model's own settings">Reset</button>
                 <button type="button" className="ghost" onClick={onClose}>Close</button>
-                <span className="pnote">{bad.length ? `Out of range: ${bad.join(', ')}` : note}</span>
+                <span className="pnote">{bad.length ? `Out of range: ${bad.join(', ')}` : extraBad ? `Extra request fields: ${extraBad}` : note}</span>
             </div>
         </div>
     );
@@ -75,6 +94,16 @@ function ProviderCard({ p, focus }) {
     const [status, setStatus] = useState(null);   // the listing's state, else the count
     const [busy, setBusy] = useState(false);
     const [newId, setNewId] = useState('');   // a model id to add, one the listing lacks
+    const [extra, setExtra] = useState(() => extraText(p.extraBody));   // the request fields as typed
+    const [extraNote, setExtraNote] = useState('');
+    const saveExtra = () => {
+        if (extra.trim() === extraText(p.extraBody)) { setExtraNote(''); return; }
+        try {
+            if (!setProviderExtraBody(p, extra)) alert('This browser has no storage for the providers, so they last until the page reloads.');
+            setExtra(extraText(p.extraBody));
+            setExtraNote('Saved: chats on its models send them from their next message.');
+        } catch (e) { setExtraNote(`Not saved: ${e.message}.`); }
+    };
     const first = useRef(null);
     useEffect(() => { if (focus) first.current?.focus(); }, [focus]);
     const remove = () => {
@@ -126,7 +155,7 @@ function ProviderCard({ p, focus }) {
         <div className="provider">
             <div className="phead">
                 <b>{p.label}</b><span className="pnote">{t.label}</span>
-                <button type="button" className="danger" onClick={remove}>Remove</button>
+                <button type="button" className="danger" onClick={remove}><Icon name="trash" size={12} />Remove</button>
             </div>
             <div className="pfields">
                 {field('Name', <input ref={first} defaultValue={p.label}
@@ -137,7 +166,13 @@ function ProviderCard({ p, focus }) {
                 {(t.key || t.custom) && field(t.custom ? 'API key (if any)' : 'API key', <input type="password" autoComplete="off"
                     placeholder="kept in this browser" defaultValue={p.apiKey || ''}
                     onBlur={(e) => { const v = e.target.value.trim(); if (v !== (p.apiKey || '')) { p.apiKey = v; connections.forget(p.id); save(); } }} />)}
+                {takesExtraBody(p) && field('Extra request fields', <textarea rows={extra.includes('\n') ? 4 : 1} spellCheck={false} value={extra}
+                    className={extraNote.startsWith('Not') ? 'bad' : undefined} title={EXTRA_TITLE} aria-describedby={`extra-${p.id}`}
+                    placeholder={`optional, such as ${EXTRA_EXAMPLE}`}
+                    onChange={(e) => { setExtra(e.target.value); setExtraNote(''); }} onBlur={saveExtra} />)}
             </div>
+            {takesExtraBody(p) && <p className="pnote" id={`extra-${p.id}`}>{extraNote
+                || `Extra request fields: a JSON object added to each request to this provider; a model's settings button can add its own. ${EXTRA_HINT}`}</p>}
             <div className="row">
                 <button type="button" disabled={busy} onMouseDown={(e) => e.currentTarget.focus()} onClick={list}>{t.kind === 'webllm' ? 'Models' : 'List models'}</button>
                 <span className="pnote">{status || (p.models.length ? `${p.enabled.length} of ${p.models.length} offered` : 'press List models, or add one by its id')}</span>
@@ -147,7 +182,7 @@ function ProviderCard({ p, focus }) {
                 <form className="row" onSubmit={(e) => { e.preventDefault(); add(); }}>
                     <input placeholder="a model id the list doesn't have" aria-label={`Model id to add to ${p.label}`} size={30}
                         spellCheck={false} autoComplete="off" value={newId} onChange={(e) => setNewId(e.target.value)} />
-                    <button type="submit" disabled={!newId.trim()}>Add model</button>
+                    <button type="submit" disabled={!newId.trim()}><Icon name="add" size={12} />Add model</button>
                 </form>
             )}
             {p.models.length > 0 && (
@@ -171,9 +206,9 @@ function ProviderCard({ p, focus }) {
                                 </label>
                                 <button type="button" className={`mset${own ? ' on' : ''}`} aria-expanded={editing === m.id}
                                     title={`This model's own settings: name, context window, response size${t.kind !== 'claude' ? ', temperature' : ''}`}
-                                    aria-label={`Settings of ${m.id}`} onClick={() => setEditing(editing === m.id ? null : m.id)}>⚙</button>
+                                    aria-label={`Settings of ${m.id}`} onClick={() => setEditing(editing === m.id ? null : m.id)}><Icon name="settings" size={12} /></button>
                                 {m.added && <button type="button" className="mset" title="Remove this model you added" aria-label={`Remove ${m.id}`}
-                                    onClick={() => { removeModel(p, m.id); if (editing === m.id) setEditing(null); setStatus(null); save(); }}>✕</button>}
+                                    onClick={() => { removeModel(p, m.id); if (editing === m.id) setEditing(null); setStatus(null); save(); }}><Icon name="close" size={12} /></button>}
                             </div>,
                             editing === m.id && <ModelSettings key={`${m.id}-set`} p={p} m={m} kind={t.kind} onClose={() => setEditing(null)} />,
                         ];
@@ -224,7 +259,7 @@ export default function ModelsSection() {
                         </optgroup>
                     ))}
                 </select>
-                <button id="providerAdd" onClick={add}>Add provider</button>
+                <button id="providerAdd" onClick={add}><Icon name="add" size={12} />Add provider</button>
             </div>
         </div>
     );

@@ -12,8 +12,10 @@ import FilesPane from './panel/FilesPane.jsx';
 import ConsolePane from './panel/ConsolePane.jsx';
 import MachinePane from './panel/MachinePane.jsx';
 import LogPane from './panel/LogPane.jsx';
+import Icon from './Icon.jsx';
 
 const LABELS = { files: 'Files', console: 'Console', machine: 'Environment', log: 'Log' };
+const ICONS = { files: 'folder', console: 'console', machine: 'machine', log: 'log' };
 const IDS = { files: ['tabFiles', 'filesPane'], console: ['tabConsole', 'consolePane'], machine: ['tabMachine', 'machinePane'], log: ['tabLog', 'logPane'] };
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 
@@ -30,11 +32,11 @@ export default function Panel({ ref, children }) {
                         <button key={t} role="tab" id={IDS[t][0]} aria-selected={t === tab} aria-controls={IDS[t][1]}
                             onClick={() => changeLayout({ tab: t })}
                             // Dragging files over the Files tab opens it, so they can be dropped there.
-                            onDragEnter={t === 'files' ? (e) => { if (carriesFiles(e)) changeLayout({ tab: 'files' }); } : undefined}>{LABELS[t]}</button>
+                            onDragEnter={t === 'files' ? (e) => { if (carriesFiles(e)) changeLayout({ tab: 'files' }); } : undefined}><Icon name={ICONS[t]} size={12} />{LABELS[t]}</button>
                     ))}
                 </div>
                 <span id="panelEnv">{`${env.project.name} · ${env.label}`}</span>
-                <button id="panelClose" className="ghost" title="Hide the panel" aria-label="Hide the panel" onClick={hidePanel}>×</button>
+                <button id="panelClose" className="ghost" title="Hide the panel" aria-label="Hide the panel" onClick={hidePanel}><Icon name="close" /></button>
             </div>
             <FilesPane active={shown && tab === 'files'} />
             <ConsolePane active={shown && tab === 'console'} />

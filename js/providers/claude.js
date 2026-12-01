@@ -10,6 +10,7 @@
 
 import { parseRateLimits } from '../figures.js';
 import * as history from './history.js';
+import { withExtraBody } from '../extraBody.js';
 
 /* Claude's messages, for editing the history by turns (./history.js). A user
  * message with tool results is not a turn's start, even when a message the user
@@ -121,6 +122,7 @@ export class ClaudeProvider {
         this.tuning = { ...t };
         if (Number.isInteger(t.contextWindow)) this.contextWindow = t.contextWindow;
         this.maxOutput = Number.isInteger(t.maxOutput) ? t.maxOutput : MAX_TOKENS;
+        this.extraBody = t.extraBody ?? null;
     }
 
     /** A new conversation with the same model and client, for a sub-agent or a compaction. */
@@ -205,7 +207,8 @@ export class ClaudeProvider {
 
     async step({ onText, onThinking, onUsage, signal }) {
         for (let jsonRetries = 0; ;) {
-            const stream = this.client.beta.messages.stream({
+            // The SDK sends the params as the body, so the user's extra fields go with them.
+            const stream = this.client.beta.messages.stream(withExtraBody({
                 model: this.model,
                 max_tokens: this.maxOutput,
                 system: this.system,
@@ -215,7 +218,9 @@ export class ClaudeProvider {
                 ...(this.effort ? { output_config: { effort: this.effort } } : {}),
                 cache_control: { type: 'ephemeral' },
                 ...fallbackParams(this.model),
-            }, { signal });
+            }, this.extraBody, {
+                CONTEXT_WINDOW: this.contextWindow, MAX_OUTPUT: this.maxOutput, EFFORT: this.effort, MODEL_ID: this.model,
+            }), { signal });
             stream.on('text', (t) => onText(t));
             stream.on('thinking', (t) => onThinking(t));
 

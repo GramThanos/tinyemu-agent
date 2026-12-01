@@ -7,6 +7,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { UI } from '../app/state.js';
 import { closeMenu } from '../app/dialogs.js';
+import Icon from './Icon.jsx';
 
 export default function Menu() {
     const el = useRef(null);
@@ -30,7 +31,7 @@ export default function Menu() {
                 return (
                     <button key={i} type="button" role="menuitemradio" aria-checked={!!it.checked} disabled={!!it.disabled}
                         onClick={() => { closeMenu(); it.onclick?.(); }}>
-                        <span className="ck">{it.checked ? '✓' : ''}</span>
+                        <span className="ck">{it.checked && <Icon name="check" size={12} />}</span>
                         <span className="mt">{it.label}{it.hint && <small>{it.hint}</small>}</span>
                     </button>
                 );

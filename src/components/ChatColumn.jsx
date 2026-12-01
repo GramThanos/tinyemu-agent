@@ -19,6 +19,7 @@ import ChatLog from './ChatLog.jsx';
 import Composer from './Composer.jsx';
 import ChatInfo from './ChatInfo.jsx';
 import ContextPanel from './ContextPanel.jsx';
+import Icon from './Icon.jsx';
 
 function ContextMeter() {
     const a = ses().agent;
@@ -57,20 +58,20 @@ function Header() {
     return (
         <header id="chatHeader">
             <button id="sbShow" className="ghost" title="Show the sidebar" aria-label="Show the sidebar"
-                hidden={!narrow() && !sideHidden()} onClick={showSidebar}>☰</button>
+                hidden={!narrow() && !sideHidden()} onClick={showSidebar}><Icon name="menu" /></button>
             <div className="crumbs">
                 <span id="hdrProject">{projectOf(c).name}</span><span aria-hidden="true">/</span>
-                <span id="hdrTitle" title="Double-click to rename" onDoubleClick={() => renameChat(c)}>{sub ? `↳ ${c.title}` : c.title}</span>
+                <span id="hdrTitle" title="Double-click to rename" onDoubleClick={() => renameChat(c)}>{sub && <Icon name="sub" size={12} />}{sub ? ` ${c.title}` : c.title}</span>
             </div>
             <span id="usageBrief" title="Tokens used in this conversation, sub-agents included">{brief}</span>
             <ContextMeter />
             {/* A compaction rewrites the history, so never during a turn. */}
             <button id="compactNow" title="Summarize the conversation so far, to free context" onClick={compactNow}
-                disabled={!s.agent || !!s.running || sub || !s.agent.provider.transcript?.().length}>Compact</button>
+                disabled={!s.agent || !!s.running || sub || !s.agent.provider.transcript?.().length}><Icon name="compact" size={12} />Compact</button>
             <button id="chatInfoBtn" title="This chat's figures" aria-label="This chat's figures" aria-expanded={UI.chatInfo}
-                onClick={() => toggleChatInfo()}>ⓘ</button>
+                onClick={() => toggleChatInfo()}><Icon name="info" size={12} /></button>
             <button id="panelToggle" title="Show or hide the environment panel: files, console, skills, machine, log"
-                aria-pressed={panelShown()} onClick={togglePanel}>▣ Panel</button>
+                aria-pressed={panelShown()} onClick={togglePanel}><Icon name="panel" size={12} />Panel</button>
         </header>
     );
 }

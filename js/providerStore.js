@@ -4,7 +4,7 @@
  * each one offers to the chats.
  *
  * A provider is one record, kept in this browser (localStorage):
- *   { id, type, label, baseURL?, apiKey?, models, enabled, modelSettings }
+ *   { id, type, label, baseURL?, apiKey?, models, enabled, modelSettings, extraBody? }
  * `type` is one of PROVIDER_TYPES (its wire format is the type's `kind`);
  * `models` is what the provider's own API listed last ([{ id, label,
  * contextWindow }]), and `enabled` the ids of those the user picked to offer
@@ -12,8 +12,9 @@
  * A model the user added by its id (`added: true`) is one the listing doesn't have
  * (a new, hidden or fine-tuned one): listing again keeps it.
  * `modelSettings` is the user's own per model, by id, over what was listed: { label,
- * contextWindow, maxOutput, temperature } (Settings → Models' ⚙), kept when the
- * list is fetched again.
+ * contextWindow, maxOutput, temperature, extraBody } (Settings → Models' ⚙), kept when
+ * the list is fetched again. `extraBody` is fields of the user's own added to each
+ * request (./extraBody.js): the provider's, with the model's merged over it.
  *
  * The key stays in the record and only ever goes to that provider (in a header;
  * see the providers). A custom URL is any OpenAI-compatible server.
@@ -28,6 +29,7 @@
 import { CLAUDE_EFFORTS, ClaudeProvider, listClaudeModels } from './providers/claude.js';
 import { listOpenAIModels, OPENAI_EFFORTS, OPENAI_PRESETS, OpenAICompatProvider } from './providers/openai.js';
 import { WebLLMProvider, WEBLLM_MODELS } from './providers/webllm.js';
+import { extraBodyShape, mergeExtraBody } from './extraBody.js';
 
 const PROVIDERS_KEY = 'tinyemu-agent-providers';
 const OLD_CONNECTION = 'tinyemu-agent-connection';
@@ -55,6 +57,9 @@ export function baseURLOf(cfg) {
     return t.custom ? String(cfg.baseURL || t.defaultURL || '').trim().replace(/\/+$/, '') : t.baseURL || '';
 }
 
+/** Whether a provider sends the user's extra request fields: not an in-browser model, which makes no request. */
+export const takesExtraBody = (cfg) => !!typeOf(cfg) && typeOf(cfg).kind !== 'webllm';
+
 /* The limits a setting may take: [min, max]. */
 export const MODEL_LIMITS = { contextWindow: [1000, 10000000], maxOutput: [1, 1000000], temperature: [0, 2] };
 
@@ -68,12 +73,14 @@ export function modelSettingsShape(s) {
         if (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max) continue;
         out[k] = k === 'temperature' ? Math.round(n * 100) / 100 : Math.round(n);
     }
+    const extra = extraBodyShape(s.extraBody);
+    if (extra) out.extraBody = extra;
     return Object.keys(out).length ? out : null;
 }
 
 /**
  * What a provider is loaded with for one model: the user's settings over the
- * listing. { contextWindow, maxOutput, temperature, windowSet, tokenField }.
+ * listing. { contextWindow, maxOutput, temperature, windowSet, tokenField, extraBody }.
  */
 export function modelTuning(cfg, modelId) {
     const s = cfg?.modelSettings?.[modelId] || {};
@@ -85,6 +92,7 @@ export function modelTuning(cfg, modelId) {
         windowSet: s.contextWindow != null,
         // OpenAI's own API takes max_completion_tokens (its reasoning models refuse max_tokens).
         tokenField: cfg?.type === 'openai' ? 'max_completion_tokens' : 'max_tokens',
+        extraBody: takesExtraBody(cfg) ? mergeExtraBody(cfg.extraBody ?? null, s.extraBody ?? null) : null,
     };
 }
 
@@ -142,6 +150,7 @@ export function providerShape(p) {
         enabled: Array.isArray(p.enabled) ? p.enabled.filter((id) => typeof id === 'string') : [],
         modelSettings: Object.fromEntries(Object.entries(p.modelSettings && typeof p.modelSettings === 'object' ? p.modelSettings : {})
             .map(([id, s]) => [id, modelSettingsShape(s)]).filter(([, s]) => s)),
+        ...(t.kind !== 'webllm' && extraBodyShape(p.extraBody) ? { extraBody: extraBodyShape(p.extraBody) } : {}),
     };
 }
 
