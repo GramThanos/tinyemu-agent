@@ -130,6 +130,9 @@ function tinyemuAgent() {
                 ['react', mod('react')], ['react-dom', mod('react-dom')], ['scheduler', mod('scheduler')],
                 ['xterm', mod('@xterm/xterm')], ['xterm-addon-fit', mod('@xterm/addon-fit')], ['showdown', mod('showdown')],
                 ['pixelarticons', mod('pixelarticons')],
+                // The document viewers' libraries (src/viewers/), carried into previews.
+                ['pdfjs-dist', mod('pdfjs-dist')], ['docx-preview', mod('docx-preview')],
+                ['jszip', join(ROOT, 'node_modules', 'jszip', 'LICENSE.markdown')], ['xlsx', mod('xlsx')],
             ]) {
                 if (!existsSync(file)) this.error(`no ${file}: run git submodule update --init, and npm install`);
                 emit(`LICENSES/${name}.txt`, readFileSync(file));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * preview.js — previews of workspace files (HTML, Markdown, SVG), sandboxed:
- * opened in a tab of their own or shown in the Files panel, from
+ * preview.js — previews of workspace files (HTML, Markdown, SVG, and
+ * documents: PDF, Word, spreadsheets, PowerPoint), sandboxed: opened in a tab of their own or shown in the Files panel, from
  * preview/<token>/<path>, which the service worker (public/sw.js) answers by
  * asking this page. js/preview.js says why they are safe.
  *
@@ -14,7 +14,7 @@
 'use strict';
 
 import showdown from 'showdown';
-import { dataUrl, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, typeOf } from '../../js/preview.js';
+import { dataUrl, documentPage, isDocumentKind, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, typeOf } from '../../js/preview.js';
 import { S } from './state.js';
 import { serveMachines, workerOff } from './worker.js';
 import { rt } from './world.js';
@@ -89,9 +89,10 @@ async function answer({ token, path }) {
     let out;
     if (kind === 'html') out = new TextEncoder().encode(await inlineHtml(new TextDecoder().decode(bytes), file, read, (q) => linkTo(token, q)));
     else if (kind === 'markdown') out = new TextEncoder().encode(await renderMarkdown(bytes, file, read, (q) => linkTo(token, q)));
+    else if (isDocumentKind(kind)) out = new TextEncoder().encode(await viewerPage(kind, file, bytes));
     else out = bytes;
     const body = out.buffer.byteLength === out.length ? out.buffer : out.slice().buffer;
-    return { status: 200, headers: previewHeaders(kind === 'file' ? 'html' : kind, typeOf(file)), body };
+    return { status: 200, headers: previewHeaders(kind === 'file' ? 'html' : kind, isDocumentKind(kind) ? 'text/html' : typeOf(file)), body };
 }
 
 const linkTo = (token, path) => `${new URL(`${PREVIEW_PATH}${token}`, location.href).pathname}${encodePath(path)}`;
@@ -201,4 +202,52 @@ async function renderMarkdown(bytes, file, read, link) {
         if (path) el.setAttribute('href', link(path) + refTail(ref));
     }
     return markdownPage(title, doc.body.innerHTML);
+}
+
+/* ---- documents ------------------------------------------------------------- */
+
+/*
+ * Each document kind's viewer (src/viewers/) and the libraries it needs, as
+ * text: they run in the preview's sandbox, never on this page, so they are
+ * imported ?raw, and only when a document of that kind is first previewed.
+ */
+const raw = (p) => p.then((m) => m.default);
+const VIEWERS = {
+    pdf: async () => ({
+        scripts: [await raw(import('../viewers/pdf.js?raw'))],
+        assets: {
+            pdf: await raw(import('pdfjs-dist/build/pdf.min.mjs?raw')),
+            'pdf-worker': await raw(import('pdfjs-dist/build/pdf.worker.min.mjs?raw')),
+        },
+    }),
+    docx: async () => ({
+        scripts: await Promise.all([
+            raw(import('jszip/dist/jszip.min.js?raw')),
+            raw(import('../../node_modules/docx-preview/dist/docx-preview.min.js?raw')),   // not in its exports
+            raw(import('../viewers/docx.js?raw')),
+        ]),
+    }),
+    sheet: async () => ({
+        scripts: await Promise.all([raw(import('xlsx/dist/xlsx.core.min.js?raw')), raw(import('../viewers/sheet.js?raw'))]),
+    }),
+    pptx: async () => ({
+        scripts: await Promise.all([raw(import('jszip/dist/jszip.min.js?raw')), raw(import('../viewers/pptx.js?raw'))]),
+    }),
+};
+const loaded = new Map();   // kind -> Promise of { scripts, assets }
+
+function viewerOf(kind) {
+    if (!loaded.has(kind)) {
+        const p = Promise.all([raw(import('../viewers/common.js?raw')), VIEWERS[kind]()])
+            .then(([common, v]) => ({ scripts: [common, ...v.scripts], assets: v.assets || {} }));
+        p.catch(() => loaded.delete(kind));   // a failed load (offline, a new release) is tried again
+        loaded.set(kind, p);
+    }
+    return loaded.get(kind);
+}
+
+/* A document's viewer page (js/preview.js documentPage). */
+async function viewerPage(kind, file, bytes) {
+    const { scripts, assets } = await viewerOf(kind);
+    return documentPage({ title: file.split('/').pop(), kind, file: bytes, scripts, assets });
 }

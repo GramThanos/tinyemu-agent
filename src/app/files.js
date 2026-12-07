@@ -21,10 +21,11 @@ import { asText, formatSize, S, saveBlob } from './state.js';
 import { addMessage } from './sessions.js';
 import { projectOf, rt, SCRATCHPADS_IN, scratchpadDir, WORKSPACE, WORKSPACE_VOLUME } from './world.js';
 import { choose } from './dialogs.js';
-import { previewKind } from '../../js/preview.js';
+import { isDocumentKind, previewKind } from '../../js/preview.js';
 import { previewReady, previewUrl } from './preview.js';
 
 const PREVIEW_MAX = 2 * 1024 * 1024;
+const DOCUMENT_MAX = 48 * 1024 * 1024;   // a document travels to its viewer whole, as base64
 export const join = (dir, name) => (dir === '/' ? `/${name}` : `${dir}/${name}`);
 export const parentOf = (p) => p.slice(0, p.lastIndexOf('/')) || '/';
 const STARTING = 'The VM is starting; its files appear here once it runs.';
@@ -186,21 +187,30 @@ class FileModel {
     async _preview(path) {
         const bytes = await this.host.volumeGetFile(this.volume, path).catch(() => null);
         if (!bytes) { this.problem(`Could not read ${this.shown(path)}.`); return this.refresh(); }
-        const text = bytes.length <= PREVIEW_MAX ? asText(bytes) : null;
-        this.preview = {
+        let kind = previewKind(path);
+        // A document has no text to show: it opens rendered, unless it is too large to carry.
+        const doc = isDocumentKind(kind);
+        if (doc && bytes.length > DOCUMENT_MAX) kind = null;
+        const text = doc ? null : bytes.length <= PREVIEW_MAX ? asText(bytes) : null;
+        const pv = this.preview = {
             path,
-            kind: previewKind(path),
+            kind,
             url: null,
             title: `${this.shown(path)} · ${formatSize(bytes.length)}`,
-            text: text ?? (bytes.length > PREVIEW_MAX
+            text: text ?? (doc && kind ? 'Opening…'
+                : bytes.length > (doc ? DOCUMENT_MAX : PREVIEW_MAX)
                 ? 'This file is too large to preview. Download it to open it.'
                 : 'This is a binary file. Download it to open it.'),
         };
         this.changed();
+        if (doc && kind) {
+            await this.showRendered(true);
+            if (this.preview === pv && !pv.url) { pv.text = 'This document can\'t be previewed here. Download it to open it.'; this.changed(); }
+        }
     }
     closePreview() { this.preview = null; this.changed(); }
 
-    /* The open file rendered (HTML, Markdown, SVG), sandboxed, in the panel (src/app/preview.js). */
+    /* The open file rendered (HTML, Markdown, SVG, a document), sandboxed, in the panel (src/app/preview.js). */
     async showRendered(on) {
         const pv = this.preview;
         if (!pv?.kind) return;

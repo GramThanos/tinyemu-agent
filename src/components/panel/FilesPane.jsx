@@ -11,6 +11,7 @@ import { subscribe, useTopics } from '../../app/store.js';
 import { formatSize, S } from '../../app/state.js';
 import { canLink, copyFolderIn, files, pickAndLink, reconnectLinks } from '../../app/files.js';
 import { projectOf, rt } from '../../app/world.js';
+import { isDocumentKind } from '../../../js/preview.js';
 import Icon from '../Icon.jsx';
 
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
@@ -153,7 +154,8 @@ export default function FilesPane({ active }) {
                 <div id="filePreview">
                     <div id="previewBar">
                         <span id="previewName">{files.preview.title}</span>
-                        {files.preview.kind && (
+                        {/* A document has no text to switch to: it opens rendered. */}
+                        {files.preview.kind && !isDocumentKind(files.preview.kind) && (
                             <button id="previewRender" aria-pressed={!!files.preview.url} onClick={() => files.showRendered(!files.preview.url)}
                                 title={files.preview.url ? 'Show the file\'s text' : 'Show it rendered, sandboxed: it can\'t reach this page, its keys or other projects'}>
                                 <Icon name={files.preview.url ? 'fileText' : 'expand'} size={12} />{files.preview.url ? 'Text' : 'Rendered'}</button>

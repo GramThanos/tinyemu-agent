@@ -533,9 +533,10 @@ the open chat's scratchpad folder (folders can't be linked there). In it you can
 - open folders, and go back with the path at the top or the `..` row (greyed out at
   the top, `/workspace`); the `.` row lists the folder again, as the refresh button
   does;
-- click a file to preview it, if it is text and under 2 MB;
+- click a file to preview it, if it is text and under 2 MB, or a document (PDF, Word,
+  Excel or PowerPoint, under 48 MB), which opens rendered;
 - for an HTML, Markdown or SVG file, **Rendered** shows it rendered in the panel, and
-  **Open preview** in a tab of its own (see [Previews](#previews));
+  **Open preview** (a document too) in a tab of its own (see [Previews](#previews));
 - download or delete the previewed file;
 - download any row with its download button: a file as itself, a folder as
   `<name>.zip` with everything in it;
@@ -568,13 +569,31 @@ it near the rest of the page:
 - **Markdown** is rendered to a page (tables, task lists, code, images from the
   workspace), with no script at all: HTML written in the file shows but can't run.
 - **SVG** is shown as it is.
+- **Documents** are drawn by a viewer inside the preview, which loads nothing from the
+  web: a document can't call out either.
+  - **PDF** (`.pdf`) with Mozilla's [PDF.js](https://mozilla.github.io/pdf.js/): pages
+    drawn as they scroll into view, zoom and fit to width, and text you can select and
+    find with the browser's Find. Fonts a PDF doesn't embed use the system's; JPEG 2000
+    and JBIG2 images may not show.
+  - **Word** (`.docx`, `.docm`) with [docx-preview](https://github.com/VolodymyrBaydalka/docxjs):
+    pages with their text, tables, images, headers, footers and notes. Layout is close,
+    not exact.
+  - **Spreadsheets** (`.xlsx`, `.xlsm`, `.xls`, `.ods`) with [SheetJS](https://sheetjs.com/):
+    a tab per sheet, each a table of its cells' formatted values (a formula shows on
+    hover), up to 5000 rows and 200 columns. No charts, colours or merged cells.
+  - **PowerPoint** (`.pptx`, `.pptm`) with the page's own renderer: each slide with its
+    text (sizes, colours, bullets from its layout and theme), pictures, filled shapes,
+    lines, groups, tables and background. Charts and SmartArt show as labelled boxes,
+    and other shapes as rectangles; animations and notes aren't shown.
+
+  The old binary formats (`.doc`, `.ppt`) aren't previewed: download them.
 
 Every preview is served by the page's service worker
 ([public/sw.js](public/sw.js), see [Service worker](#service-worker)) with a
 `Content-Security-Policy: sandbox`, so its origin is opaque: it can't read this site's
 storage (the projects, chats and API keys), call this page, or reach another
 project's files. It is built from the workspace as it is when opened (**Text** then
-**Rendered** again shows changes), and works while the tab that opened it is open.
+**Rendered** again shows changes; a document, clicking it again), and works while the tab that opened it is open.
 
 ### Linked folders
 

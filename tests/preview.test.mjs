@@ -3,14 +3,14 @@
  * Tests of previews of workspace files (js/preview.js): which files have one,
  * the headers that sandbox them, references resolved from a file, CSS url()
  * rewriting; and the service worker's preview route refusing what isn't
- * sandboxed. Building documents needs a DOM: that part was tried in a browser.
+ * sandboxed; documents' viewer pages. Building documents needs a DOM: that part was tried in a browser.
  * Run: node tests/preview.test.mjs
  */
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { dataUrl, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, typeOf } from '../js/preview.js';
+import { dataUrl, documentPage, isDocumentKind, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, textDataUrl, typeOf } from '../js/preview.js';
 import { ReadOnlyError, VolumeHost } from '../js/volumes.js';
 
 let passed = 0;
@@ -133,6 +133,48 @@ await test('a volume host another tab owns refuses writes, saves nothing, and re
     readOnly = false;
     await host.volumePutFile('workspace', '/c.txt', new TextEncoder().encode('3'));
     clearInterval(host._timer);
+});
+
+await test('documents: their kinds, a viewer that loads nothing from the network', () => {
+    assert.equal(previewKind('/r/report.PDF'), 'pdf');
+    assert.equal(previewKind('/a.docx'), 'docx');
+    for (const f of ['/a.xlsx', '/a.xlsm', '/a.xls', '/a.ods']) assert.equal(previewKind(f), 'sheet', f);
+    assert.equal(previewKind('/deck.pptx'), 'pptx');
+    assert.equal(previewKind('/old.doc'), null);
+    assert.equal(previewKind('/old.ppt'), null);
+    for (const k of ['pdf', 'docx', 'sheet', 'pptx']) assert.ok(isDocumentKind(k), k);
+    for (const k of ['html', 'markdown', 'svg', 'file', null]) assert.ok(!isDocumentKind(k), String(k));
+    assert.match(typeOf('/a.docx'), /wordprocessingml/);
+    for (const k of ['pdf', 'docx', 'sheet', 'pptx']) {
+        const csp = previewHeaders(k, 'text/html')['Content-Security-Policy'];
+        assert.match(csp, /^sandbox allow-scripts[ ;]/, k);
+        assert.doesNotMatch(csp, /allow-same-origin|allow-forms/, k);
+        assert.match(csp, /default-src 'none'/, k);
+        assert.match(csp, /script-src data:;/, k);
+        assert.doesNotMatch(csp, /https?:|\*|'unsafe-eval'/, k);   // nothing from the network, no eval
+        assert.doesNotMatch(csp.match(/script-src[^;]*/)[0], /unsafe-inline/, k);
+    }
+});
+
+await test('a viewer page carries everything as base64 or data: URLs, and escapes its title', () => {
+    const evil = '</script><script>alert(1)</script><!--';
+    const file = new TextEncoder().encode(evil);
+    const html = documentPage({ title: `<b>&"${evil}.pdf`, kind: 'pdf', file, scripts: ['window.a = "' + evil + '";', 'b()'], assets: { 'pdf-worker': evil } });
+    assert.ok(html.startsWith('<!DOCTYPE html>'));
+    assert.equal(html.split('</script>').length - 1, 4);   // the file, one asset, two scripts: nothing of theirs closes one
+    assert.doesNotMatch(html, /<script>/);                 // no inline script runs
+    assert.doesNotMatch(html, /<script>alert|<\/script><script>|<!--/);   // the title's text is escaped
+    assert.ok(html.includes('<title>&lt;b&gt;&amp;&quot;&lt;/script&gt;'));
+    assert.ok(html.includes('<body data-kind="pdf">'));
+    const b64 = /<script type="application\/octet-stream" id="file">([^<]*)<\/script>/.exec(html)[1];
+    assert.equal(Buffer.from(b64, 'base64').toString(), evil);
+    assert.ok(html.includes(`<script type="application/octet-stream" id="asset-pdf-worker">${textDataUrl(evil)}</script>`));
+    const srcs = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
+    assert.deepEqual(srcs, [textDataUrl('window.a = "' + evil + '";'), textDataUrl('b()')]);
+    assert.equal(Buffer.from(srcs[1].split(',')[1], 'base64').toString(), 'b()');
+    assert.ok(textDataUrl('é').startsWith('data:text/javascript;base64,'));
+    assert.equal(Buffer.from(textDataUrl('é').split(',')[1], 'base64').toString(), 'é');
+    assert.throws(() => documentPage({ title: 't', kind: 'pdf', file, scripts: [], assets: { 'a"b': 'x' } }), /bad asset id/);
 });
 
 console.log(process.exitCode ? `some tests FAILED (${passed} passed)` : `all ${passed} tests passed`);

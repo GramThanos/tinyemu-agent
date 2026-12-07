@@ -47,7 +47,7 @@ Three layers:
 | `js/python.js`, `js/pyodideWorker.js` | Python in bash.js: the commands, the mirror of the files, Pyodide's worker |
 | `js/figures.js`, `js/compaction.js`, `js/chats.js`, `js/pause.js`, `js/keepAwake.js`, `js/distros.js`, `js/zip.js` | Figures; compaction helpers; chat store; the pause-aware clock; keeping the page awake; where machines come from; zips |
 | `js/machineImport.js`, `src/app/imported.js`, `public/sw.js`, `src/app/worker.js` | Machines imported from a release's `.tar`: reading it into OPFS; importing and deleting (Settings → Machines); the service worker that serves them and previews, and managing it (Settings → Service worker) |
-| `js/preview.js`, `src/app/preview.js` | Sandboxed previews of workspace files: headers, paths, CSS; the documents the page builds |
+| `js/preview.js`, `src/app/preview.js`, `src/viewers/` | Sandboxed previews of workspace files: headers, paths, CSS; the documents the page builds; the viewers of PDF, Word, spreadsheets and PowerPoint that run inside a preview |
 | `src/app/tabs.js` | The page in several tabs: project ownership (Web Locks), handing over, other tabs' chats |
 | `skills/`, `src/app/builtinSkills.js` | The built-in skills (docx, xlsx, pptx, pdf; `_shared/` files copied into several), bundled as text and installed into the library at boot |
 | `vite.config.js` | The build, the dev server (no-store; local distros from `TINYEMU_DISTROS`), the release's extra files |
@@ -496,6 +496,18 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   preview iframe has no `sandbox` attribute (some embedded browsers refuse such frames;
   the header does the job). showdown's HTML goes only into that sandboxed document,
   never the page's DOM.
+- **Document previews** (PDF, Word, spreadsheets, PowerPoint) run their viewer *inside*
+  the sandbox: `documentPage` carries the file as base64 and the viewer
+  (`src/viewers/<kind>.js`, after `common.js`) and its libraries as `data:` URLs,
+  under a CSP that allows only `data:`/`blob:` (no network, no inline script, no eval).
+  Never parse a document or run a viewer library on the page itself, and keep anything
+  from the file or a library out of the viewer page's HTML (base64 or `data:` only).
+  The viewers and libraries are imported `?raw` and lazily (`VIEWERS` in
+  `src/app/preview.js`), so they cost nothing until a document is opened; docx-preview's
+  file isn't in its `exports`, so it is imported by its path in `node_modules`. SheetJS
+  comes from its own CDN's tarball (the npm registry's `xlsx` is old and has advisories).
+  The PowerPoint renderer is ours (`src/viewers/pptx.js`): the npm ones are jQuery-era or
+  not open source.
 
 ### Several tabs
 - **One tab owns a project** (`src/app/tabs.js`, a Web Lock per project): only it runs

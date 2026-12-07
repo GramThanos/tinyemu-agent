@@ -14,6 +14,11 @@
  * data: URLs (resolveRefs in src/app/preview.js). Its links to other workspace
  * files are navigations, which the service worker does serve. Markdown is
  * rendered to HTML on the page and gets no scripts at all.
+ *
+ * Documents (PDF, Word, spreadsheets, PowerPoint) are drawn inside their
+ * sandbox: the page serves a viewer page that carries the file, the viewer and
+ * its libraries as base64 and data: URLs (documentPage), and whose CSP lets it
+ * load nothing else, so a document can't reach the network either.
  */
 
 'use strict';
@@ -29,16 +34,33 @@ const TYPES = {
     woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
     mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
     pdf: 'application/pdf', wasm: 'application/wasm',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    xls: 'application/vnd.ms-excel', ods: 'application/vnd.oasis.opendocument.spreadsheet',
 };
+
+/* Documents drawn by a viewer in their sandbox (src/viewers/), by extension. */
+const DOCUMENTS = {
+    pdf: 'pdf', docx: 'docx', docm: 'docx', xlsx: 'sheet', xlsm: 'sheet', xls: 'sheet', ods: 'sheet', pptx: 'pptx', pptm: 'pptx',
+};
+const DOCUMENT_KINDS = new Set(Object.values(DOCUMENTS));
+
+/** Whether a preview kind is a document drawn by a viewer (it has no text to show). */
+export const isDocumentKind = (kind) => DOCUMENT_KINDS.has(kind);
 
 export const extOf = (path) => (/\.([a-z0-9]+)$/i.exec(path)?.[1] || '').toLowerCase();
 
 /** The type a workspace file is served as (Markdown: as the rendered page). */
 export const typeOf = (path) => TYPES[extOf(path)] || 'application/octet-stream';
 
-/** What a file's preview is: 'html', 'markdown', 'svg', or null (not previewed). */
+/**
+ * What a file's preview is: 'html', 'markdown', 'svg', a document ('pdf',
+ * 'docx', 'sheet', 'pptx'), or null (not previewed).
+ */
 export function previewKind(path) {
     const e = extOf(path);
+    if (DOCUMENTS[e]) return DOCUMENTS[e];
     if (e === 'html' || e === 'htm') return 'html';
     if (e === 'md' || e === 'markdown') return 'markdown';
     if (e === 'svg') return 'svg';
@@ -48,7 +70,9 @@ export function previewKind(path) {
 /*
  * The headers of a preview. `sandbox` without allow-same-origin makes the
  * document's origin opaque. HTML may run its own scripts and load from the web
- * (a page the agent made may use a library from a CDN); Markdown runs nothing.
+ * (a page the agent made may use a library from a CDN); Markdown runs nothing;
+ * a document's viewer runs only what its page carries as data: URLs, and loads
+ * nothing from the network.
  */
 export function previewHeaders(kind, type) {
     const common = {
@@ -60,6 +84,10 @@ export function previewHeaders(kind, type) {
     const csp = kind === 'markdown'
         ? "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src data: https: http:; "
           + "style-src 'unsafe-inline'; font-src data:; media-src data:"
+        : isDocumentKind(kind)
+        ? "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads; default-src 'none'; "
+          + "script-src data:; worker-src data: blob:; connect-src data: blob:; img-src data: blob:; "
+          + "style-src 'unsafe-inline' data: blob:; font-src data: blob:; media-src data: blob:"
         : "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads; "
           + "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'";
     return { ...common, 'Content-Security-Policy': csp };
@@ -110,6 +138,9 @@ export async function rewriteCss(css, from, swap) {
     return out.join('');
 }
 
+/** A data: URL of text, as UTF-8. */
+export const textDataUrl = (text, type = 'text/javascript') => dataUrl(new TextEncoder().encode(text), type);
+
 /** A data: URL of bytes. */
 export function dataUrl(bytes, type) {
     let s = '';
@@ -135,4 +166,44 @@ export function markdownPage(title, bodyHtml) {
 </style></head><body>
 ${bodyHtml}
 </body></html>`;
+}
+
+/* The page around a document's viewer; the viewer fills #bar and #doc. */
+const DOCUMENT_CSS = `
+ :root { color-scheme: light dark; background: Canvas; color: CanvasText; font: 14px/1.4 system-ui, sans-serif; }
+ body { margin: 0; }
+ #bar { position: sticky; top: 0; z-index: 10; display: flex; gap: .4rem; align-items: center; flex-wrap: wrap;
+   padding: .35rem .6rem; background: Canvas; border-bottom: 1px solid #8884; }
+ #bar:empty { display: none; }
+ #bar button { font: inherit; padding: .1rem .5rem; } #bar .grow { flex: 1; }
+ #bar button[aria-pressed="true"] { font-weight: 600; }
+ #status { padding: 1rem; color: GrayText; } #status:empty { display: none; }
+ #status.error { color: #c33; white-space: pre-wrap; }
+`;
+
+/**
+ * The page that draws a document in its sandbox. Nothing from the file or the
+ * libraries is parsed as its HTML: the title is escaped, everything else is
+ * base64 (the file) or a data: URL (scripts and assets).
+ * - kind: the preview kind, for the viewer;
+ * - file: the document's bytes, read by the viewer from #file;
+ * - scripts: classic scripts (libraries, then the viewer), in order, as text;
+ * - assets: other text the viewer reads by id (a module, a worker), as data:
+ *   URLs in `#asset-<id>`.
+ */
+export function documentPage({ title, kind, file, scripts, assets = {} }) {
+    const b64 = dataUrl(file, 'application/octet-stream').slice('data:application/octet-stream;base64,'.length);
+    const parts = [`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<style>${DOCUMENT_CSS}</style></head><body data-kind="${esc(kind)}">
+<div id="bar"></div><div id="status">Opening ${esc(title)}…</div><main id="doc"></main>
+<script type="application/octet-stream" id="file">${b64}</script>`];
+    for (const [id, text] of Object.entries(assets)) {
+        if (!/^[a-z0-9-]+$/.test(id)) throw new Error(`bad asset id: ${id}`);
+        parts.push(`<script type="application/octet-stream" id="asset-${id}">${textDataUrl(text)}</script>`);
+    }
+    for (const text of scripts) parts.push(`<script src="${textDataUrl(text)}"></script>`);
+    parts.push('</body></html>');
+    return parts.join('\n');
 }
