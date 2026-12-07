@@ -53,10 +53,11 @@ function envMenu(anchor, c) {
     if (params.get('cfg')) choices.unshift({ name: 'custom', label: `the config in the link (${params.get('cfg')})`, arch: 'as it says' });
     for (const d of choices) {
         const key = `vm:${d.name}`;
-        items.push({ label: plainLabel(d), hint: [d.arch, stateOf(key)].filter(Boolean).join(' · '), checked: current === key, onclick: () => setChatEnv(c, key) });
+        items.push({ label: plainLabel(d), hint: [d.arch, d.imported ? 'imported' : '', stateOf(key)].filter(Boolean).join(' · '), checked: current === key, onclick: () => setChatEnv(c, key) });
     }
     if (S.distroProblem) items.push({ label: 'Only the default machine is offered', hint: `Could not read the list: ${S.distroProblem}`, disabled: true });
-    items.push({ sep: true }, { label: 'This project\'s environments…', onclick: () => showPanel('machine') });
+    items.push({ sep: true }, { label: 'Import a machine…', hint: 'a bigger image from the releases, such as an agentic one', onclick: () => openSettings('machines') },
+        { label: 'This project\'s environments…', onclick: () => showPanel('machine') });
     openMenu(anchor, items);
 }
 

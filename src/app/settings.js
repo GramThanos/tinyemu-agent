@@ -36,6 +36,8 @@ export const LIMITS = {
 };
 export const SETTINGS_DEFAULT = {
     disabledTools: [], disabledSkills: [], mentions: true, thinking: true, effort: {},
+    // Built-in skills (src/app/builtinSkills.js): those the user deleted, and the hash of the copy last written.
+    builtinSkills: { removed: [], installed: {} },
     pageFiles: true,      // in a VM, Read/Edit/Write of the JS volumes served from the page
     wakeLock: true,       // a Screen Wake Lock while a turn runs
     keepAudio: false,     // a quiet tone while a turn runs, so the tab isn't frozen (js/keepAwake.js)
@@ -53,6 +55,12 @@ export const settings = (() => {
     // Names from before snake_case (Bash, TodoWrite) are kept under the new ones.
     s.disabledTools = Array.isArray(s.disabledTools) ? [...new Set(s.disabledTools.map((n) => resolveToolName(n)))] : [];
     if (!Array.isArray(s.disabledSkills)) s.disabledSkills = [];
+    const b = s.builtinSkills && typeof s.builtinSkills === 'object' ? s.builtinSkills : {};
+    s.builtinSkills = {
+        removed: Array.isArray(b.removed) ? b.removed.filter((x) => typeof x === 'string') : [],
+        installed: b.installed && typeof b.installed === 'object' && !Array.isArray(b.installed)
+            ? Object.fromEntries(Object.entries(b.installed).filter(([, v]) => typeof v === 'string')) : {},
+    };
     if (!s.effort || typeof s.effort !== 'object') s.effort = {};
     Object.assign(s, normalizeContext(s));
     if (!(Number.isInteger(s.contextWindow) && s.contextWindow >= 1000)) s.contextWindow = null;
@@ -88,6 +96,7 @@ export const PROMPT_VAR_HELP = {
     OS_NAME: 'the chat\'s system (distribution and version, or bash.js)',
     MODEL_NAME: 'the chat\'s model\'s name, as its provider lists it (Claude Opus 5.5)',
     MODEL_ID: 'the chat\'s model\'s id (claude-opus-5-5)',
+    SCRATCHPAD_DIR: 'the agent\'s own scratchpad folder (/scratchpads/<chat id>), deleted with its chat; a sub-agent or debater has its own',
 };
 
 /* Each wire format has its own thinking scale (js/providerStore.js); in-browser

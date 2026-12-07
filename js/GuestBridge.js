@@ -38,6 +38,13 @@ export const MOUNT = '/mnt/agent';
  * so its files outlive the VM. */
 export const WORKSPACE_VOLUME = 'workspace';
 export const WORKSPACE = '/workspace';
+/* Each chat's scratchpad folder, /scratchpads/<chat id>: kept in the workspace
+ * volume (no 9p slot is left for a volume of its own) under SCRATCHPADS_IN, which
+ * the guest bind-mounts at SCRATCHPADS and bash.js maps the same way. */
+export const SCRATCHPADS = '/scratchpads';
+export const SCRATCHPADS_IN = '/.scratchpads';
+/** A chat's scratchpad folder, as the agent sees it. */
+export const scratchpadDir = (chatId) => `${SCRATCHPADS}/${chatId}`;
 
 /* The daemon. Plain POSIX sh + busybox applets. */
 const AGENTD = `#!/bin/sh
@@ -115,8 +122,13 @@ export function parseHealth(text) {
 
 /* Run once agentd answers, after a boot and after a resume. /proc isn't mounted
  * when the distro boots straight into a shell; the agent's ps and top need it, and
- * so does killing a whole session (pkill -s). */
-const PREPARE = '[ -e /proc/self ] || mount -t proc proc /proc 2>/dev/null; true';
+ * so does killing a whole session (pkill -s). The scratchpads' bind mount is made
+ * here, not in BOOTSTRAP, so a VM resumed from a state saved before it existed
+ * gets it too; only where the workspace is mounted. */
+const SCRATCH_SRC = `${WORKSPACE}${SCRATCHPADS_IN}`;
+const PREPARE = '[ -e /proc/self ] || mount -t proc proc /proc 2>/dev/null; '
+    + `grep -q ' ${SCRATCHPADS} ' /proc/mounts 2>/dev/null || { grep -q ' ${WORKSPACE} 9p ' /proc/mounts `
+    + `&& mkdir -p ${SCRATCH_SRC} ${SCRATCHPADS} && mount -o bind ${SCRATCH_SRC} ${SCRATCHPADS}; } 2>/dev/null; true`;
 
 /* Single line, well under the tty's limit. The subshell keeps the prompt free.
  * msize: TinyEMU's virtqueues have 16 descriptors and no indirect ones, and newer

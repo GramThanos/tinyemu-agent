@@ -55,9 +55,10 @@ a { color: var(--link); }
 .sb-title button { padding: 0 7px; font-size: 14px; line-height: 18px; }
 #projectList { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 10px; scrollbar-width: thin; }
 .proj { margin-bottom: 4px; }
-.proj-row { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 6px; border-radius: 7px; color: var(--muted); }
+.proj-row { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 6px; border-radius: 7px; color: var(--text); }
 .proj-row:hover { background: #1d1d1b; }
-.proj-row.current { color: var(--text); }
+/* The open chat's project stands out in the accent; the others still read above their chats. */
+.proj-row.current { color: var(--accent2); }
 .proj-row .twist { width: 18px; padding: 0; justify-content: center; border: 0; background: none; color: var(--muted); font-size: 12px; }
 .proj-row .pname { flex: 1; min-width: 0; padding: 2px 0; border: 0; background: none; color: inherit; text-align: left; font-weight: 600; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .proj-row .pname:hover { background: none !important; }
@@ -109,6 +110,10 @@ a { color: var(--link); }
 #chatView { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #chatView.hide-thinking details.thinking { display: none; }
 #logs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#elsewhere { display: flex; gap: 10px; align-items: center; margin: 0 16px 6px; padding: 6px 10px; border: 1px solid var(--line);
+    border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 12px; }
+#elsewhere span { flex: 1; }
+#elsewhere button { padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .log { flex: 1; min-height: 0; overflow: auto; padding: 18px max(18px, calc((100% - 820px) / 2)) 24px; display: flex; flex-direction: column; gap: 12px; scrollbar-width: thin; }
 .log > .earlier { align-self: center; }
 .queue-box { display: contents; }
@@ -230,6 +235,7 @@ details pre.input { color: var(--muted); }
 #setSkills .skill { padding: 8px 18px; }
 #skillsNote { padding: 6px 18px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 #skillsNote .bad { color: var(--bad); }
+#machinesNote.bad { color: var(--bad); }
 #machinePane { display: block; overflow: auto; padding: 4px 14px 14px; }
 /* The console: xterm.js in #termHost; #term and #stdin only if it could not load. */
 #termHost { flex: 1; min-height: 0; padding: 6px 0 4px 8px; background: var(--code); overflow: hidden; }
@@ -240,7 +246,7 @@ details pre.input { color: var(--muted); }
 .pane-note { padding: 14px; color: var(--muted); font-size: 12px; }
 #filesBar, #skillsBar, #logBar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 #filesBar button, #previewBar button, #skillsBar button, .skill button, #skillViewBar button, #logBar button { padding: 2px 8px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
-#logBar select { padding: 2px 6px; font-size: 12px; }
+#logBar select, #filesWhere { padding: 2px 6px; font-size: 12px; }
 #crumbs { flex: 1; min-width: 5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 12px var(--mono); }
 #crumbs a { color: var(--link); cursor: pointer; text-decoration: none; }
 #crumbs a:hover { text-decoration: underline; }
@@ -265,6 +271,7 @@ details pre.input { color: var(--muted); }
 .file.drop-target { background: #3a2e27; }
 .files-empty { padding: 12px; color: var(--muted); font: 12px system-ui, sans-serif; }
 #filePreview { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+#previewFrame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 #previewBar { display: flex; gap: 8px; align-items: center; padding: 6px 12px; background: var(--surface); font-size: 12px; }
 #previewName { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 12px var(--mono); }
 #previewBody, #skillFileBody { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); font: 12px/1.35 var(--mono); }
@@ -314,6 +321,8 @@ details pre.input { color: var(--muted); }
 .topts label { color: var(--muted) !important; align-items: center !important; }
 .sysbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .sysbar button { padding: 3px 10px; font-size: 12px; }
+.sysbar label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+#workerNote.bad { color: var(--bad); }
 #optSystem, #optSummaryPrompt { width: 100%; min-height: 220px; resize: vertical; font: 12px/1.4 var(--mono); }
 #setContextEng details { margin: 4px 0; }
 #setContextEng .sysbar .hint { margin: 0; align-self: center; }

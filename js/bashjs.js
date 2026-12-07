@@ -6,11 +6,14 @@
  * Off by default (Settings → Features). What the commands see is not the guest's
  * filesystem but the page's own volumes, the same stores the guest mounts over 9p:
  *   /workspace       the workspace volume
+ *   /scratchpads     the workspace volume's /.scratchpads (each chat's folder)
  *   /agent/skills    the skills volume
  *   /tmp             an in-memory folder, kept until the page reloads
  * Nothing else exists, and only bash.js's builtins and its own utilities run (cat,
- * ls, grep, sed, awk, find, diff, ...): no programs from the guest. Files are text
- * to bash.js (UTF-8); a binary file read and written back is not kept byte for byte.
+ * ls, grep, sed, awk, find, diff, ...), and python (js/python.js: Pyodide in a
+ * worker, on a mirror of these files): no programs from the guest. Files are text
+ * to bash.js (UTF-8); a binary file read and written back is not kept byte for
+ * byte, but Python's are.
  *
  * One bash.js session per tools shell, so a shell keeps its directory, variables
  * and functions between calls, as a shell in the VM keeps its directory and
@@ -23,6 +26,8 @@
  */
 
 'use strict';
+
+import { createPython, registerPython, SESSION_PATH } from './python.js';
 
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
@@ -38,18 +43,22 @@ export function loadBashJS() {
 /**
  * @param {object} o
  * @param {() => object|null} o.vm      the running VM (volume ops), or null
- * @param {[string, string][]} o.mounts  [path, volume name] pairs
+ * @param {[string, string, string?][]} o.mounts  [path, volume name, folder in the volume] (MOUNTS)
  * @param {object} [o.BashJS]           the library, if already loaded (tests)
+ * @param {() => object} [o.pythonRuntime]  makes Python's runtime (tests); Pyodide in a worker by default
  */
-export function createJsBash({ vm, mounts, BashJS = null }) {
+export function createJsBash({ vm, mounts, BashJS = null, pythonRuntime }) {
     let lib = BashJS;
     let tmp = null;           // bash.js's own memfs, for /tmp
     const sessions = new Map();   // tools shell name -> bash.js session
+    // python, python3, python3.N: Pyodide on a mirror of these same files (js/python.js).
+    let python = null;
+    const pythonOf = () => (python ||= createPython({ live, mounts, tmp: () => tmp, ...(pythonRuntime ? { runtime: pythonRuntime } : {}) }));
 
     /* The volume a path is on: { volume, path } or null. */
     const onVolume = (p) => {
-        for (const [dir, volume] of mounts) {
-            if (p === dir || p.startsWith(`${dir}/`)) return { volume, path: p.slice(dir.length) || '/' };
+        for (const [dir, volume, base = ''] of mounts) {
+            if (p === dir || p.startsWith(`${dir}/`)) return { volume, path: `${base}${p.slice(dir.length)}` || '/' };
         }
         return null;
     };
@@ -150,6 +159,11 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
     const note = (entry, p) => { if (entry.written && !isTmp(p)) entry.written.add(p); };
     const tracked = (entry) => ({
         ...fs,
+        // How a python command finds its session (bash.js's commands are global).
+        async stat(p) {
+            if (p !== SESSION_PATH) return fs.stat(p);
+            return { type: 'file', size: 0, python: (ctx) => pythonOf().command(ctx, { signal: entry.signal, note: (q) => note(entry, q) }) };
+        },
         async write(p, content, opts) { await fs.write(p, content, opts); note(entry, p); },
         async delete(p, opts) { await fs.delete(p, opts); note(entry, p); },
         async move(src, dst) { await fs.move(src, dst); note(entry, src); note(entry, dst); },
@@ -178,11 +192,12 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
         async run({ command, shell, cwd, env = {}, timeoutMs, signal, onOutput }) {
             lib ||= await loadBashJS();
             tmp ||= lib.memfs({ '/tmp': [] });
+            registerPython(lib);
             let entry = sessions.get(shell);
             if (!entry) {
                 // A session's streams are fixed when it is made: they write to
                 // whichever call is current.
-                entry = { emit: null, busy: Promise.resolve(), written: null };
+                entry = { emit: null, busy: Promise.resolve(), written: null, signal: null };
                 entry.sh = lib.create({
                     cwd: cwd || '/workspace', ...tracked(entry),
                     stdout: (c) => entry.emit?.(c), stderr: (c) => entry.emit?.(c),
@@ -193,6 +208,8 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
             // One call at a time per session: they share its streams and state.
             // This call's changes, kept by reference: a cut-off call reports those so far.
             const written = new Set();
+            // Ends what this call started that can be ended (Python) when it is cut off.
+            const stop = new AbortController();
             const turn = entry.busy.then(async () => {
                 let out = '';
                 entry.emit = (chunk) => { const t = String(chunk); out += t; onOutput?.(t); };
@@ -202,17 +219,21 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
                 if (cwd && sh.getCwd() !== cwd) await sh.exec(`cd -- '${cwd.replace(/'/g, "'\\''")}'`);
                 out = '';
                 entry.written = written;
+                entry.signal = stop.signal;
                 try {
-                    const r = await sh.exec(command);
+                    // Cut off, bash.js stops at its next command or loop iteration; with
+                    // a signal its loops also give the event loop a turn now and then.
+                    const r = await sh.exec(command, { signal: stop.signal });
                     return { rc: r.exitCode, out, cwd: r.cwd ?? sh.getCwd(), wrote: typeof r.wrote === 'boolean' ? r.wrote : null };
                 } finally {
                     entry.emit = null;
                     entry.written = null;
+                    entry.signal = null;
                 }
             });
             entry.busy = turn.catch(() => {});
-            // bash.js can't be interrupted: on a stop or a timeout the call answers
-            // now, and the command finishes on its own (its loops are bounded).
+            // On a stop or a timeout the call answers now; the command ends at its
+            // next check of `stop` (a utility that is running finishes first).
             let timer;
             const cut = new Promise((resolve) => {
                 timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
@@ -222,6 +243,7 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
             try {
                 const r = await Promise.race([turn, cut]);
                 if (r.timedOut || r.aborted) {
+                    stop.abort();
                     return { rc: 124, out: '', cwd: null, timedOut: !!r.timedOut, aborted: !!r.aborted, wrote: written.size ? true : null, written: [...written] };
                 }
                 return { ...r, timedOut: false, aborted: false, written: [...written] };
@@ -229,6 +251,8 @@ export function createJsBash({ vm, mounts, BashJS = null }) {
                 clearTimeout(timer);
             }
         },
+        /** End what runs beside the page (Python's worker). */
+        dispose() { python?.dispose(); python = null; },
         /** The shells' sessions, for tests. */
         sessions,
     };

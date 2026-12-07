@@ -2,8 +2,9 @@
 /*
  * SkillsSection.jsx — Settings → Skills: the library (js/skills.js), one for every
  * project. Import a skill folder (or drop folders here), turn a skill on or off
- * for the agent, open one to see its files, delete one. What an import or a
- * deletion did shows under the bar (skillsNote): the chat is behind the dialog.
+ * for the agent, open one to see its files, delete one; reset a built-in one, or
+ * restore those deleted (src/app/builtinSkills.js). What an import or a deletion did
+ * shows under the bar (skillsNote): the chat is behind the dialog.
  * Skill names, descriptions and files come from imported files: text only.
  */
 
@@ -15,6 +16,7 @@ import { setSettings, settings } from '../../app/settings.js';
 import { skills } from '../../app/world.js';
 import { readEntry } from '../../app/files.js';
 import { skillsNote } from '../../app/dialogs.js';
+import { forgetBuiltin, removedBuiltins, resetBuiltin, restoreBuiltins } from '../../app/builtinSkills.js';
 import Icon from '../Icon.jsx';
 
 const SKILL_PREVIEW_MAX = 2 * 1024 * 1024;
@@ -86,13 +88,21 @@ function skillActions(s) {
     // loaded, and its @id isn't expanded. Its files stay.
     const on = !settings.disabledSkills.includes(s.id);
     const toggle = (e) => setSettings({ disabledSkills: [...settings.disabledSkills.filter((x) => x !== s.id), ...(e.target.checked ? [] : [s.id])] });
+    const builtin = skills.isBuiltin(s.id);
     const del = async () => {
-        if (!confirm(`Delete the skill ${s.id} (${SKILLS_DIR}/${s.id})? This can't be undone.`)) return;
+        if (!confirm(builtin
+            ? `Delete the built-in skill ${s.id} (${SKILLS_DIR}/${s.id})? Restore built-in skills brings it back.`
+            : `Delete the skill ${s.id} (${SKILLS_DIR}/${s.id})? This can't be undone.`)) return;
         // A skill imported again under this id starts on.
         setSettings({ disabledSkills: settings.disabledSkills.filter((x) => x !== s.id) });
+        forgetBuiltin(s.id);
         try { await skills.remove(s.id); skillsNote([], `Deleted @${s.id}.`); } catch (e) { skillsNote([`Could not delete ${s.id}: ${e.message}`]); }
     };
-    return { on, toggle, del };
+    const reset = async () => {
+        if (!confirm(`Put back the page's copy of ${s.id}? Changes made to ${SKILLS_DIR}/${s.id} are lost.`)) return;
+        try { await resetBuiltin(s.id); skillsNote([], `Reset @${s.id} to the page's copy.`); } catch (e) { skillsNote([`Could not reset ${s.id}: ${e.message}`]); }
+    };
+    return { on, toggle, del, builtin, reset };
 }
 
 export default function SkillsSection() {
@@ -125,6 +135,12 @@ export default function SkillsSection() {
             {open ? <SkillView id={open} onBack={back} /> : <>
                 <div id="skillsBar">
                     <span id="skillsHint">One library for every project, at <code>/agent/skills</code> in each environment. Type <code>@</code> in a message to pick one to include; untick one to keep it from the agent.</span>
+                    {removedBuiltins().length > 0 && (
+                        <button id="skillsRestore" title={`Bring back the built-in skills you deleted: ${removedBuiltins().map((id) => `@${id}`).join(', ')}`}
+                            onClick={async () => {
+                                try { await restoreBuiltins(); skillsNote([], 'Restored the built-in skills.'); } catch (e) { skillsNote([`Could not restore them: ${e.message}`]); }
+                            }}>Restore built-in skills</button>
+                    )}
                     <button id="skillsImport" title="Import a skill folder, or a folder of skill folders (or drop them here)" onClick={() => pick.current.click()}><Icon name="upload" size={12} />Import folder</button>
                     <input id="skillsPick" ref={pick} type="file" webkitdirectory="" multiple hidden onChange={(e) => {
                         const items = [...e.target.files].map((file) => ({ rel: file.webkitRelativePath || file.name, file }));
@@ -142,17 +158,19 @@ export default function SkillsSection() {
                     {!list.length && <div className="files-empty">No skills yet. A skill is a folder with a SKILL.md in it (name and description in its
                         frontmatter). Press Import folder, or drop skill folders here.</div>}
                     {list.map((s) => {
-                        const { on, toggle, del } = skillActions(s);
+                        const { on, toggle, del, builtin, reset } = skillActions(s);
                         return (
                             <div key={s.id} className={`skill${on ? '' : ' off'}`} role="listitem">
                                 <label className="sid" title={on ? 'On: the agent can use this skill. Untick to turn it off.' : 'Off: the agent isn\'t offered this skill. Tick to turn it on.'}>
                                     <input type="checkbox" checked={on} onChange={toggle} aria-label={`Let the agent use the skill ${s.id}`} />
                                     {`@${s.id}`}
                                     {s.name !== s.id && <span className="sname">{` · ${s.name}`}</span>}
+                                    {builtin && <span className="sname" title="Ships with this page; a new release updates it unless you edited it"> · built-in</span>}
                                     {!on && <span className="sname"> (off)</span>}
                                 </label>
                                 <div className="sbuttons">
                                     <button title={`Show ${SKILLS_DIR}/${s.id}/SKILL.md and the skill's files`} onClick={() => setOpen(s.id)}>Open</button>
+                                    {builtin && <button title="Put back the page's copy of this skill, undoing any change to its files" onClick={reset}>Reset</button>}
                                     <button title={`Delete ${SKILLS_DIR}/${s.id}`} onClick={del}><Icon name="trash" size={12} />Delete</button>
                                 </div>
                                 <div className="sdesc">{s.description || '(no description in its SKILL.md)'}</div>

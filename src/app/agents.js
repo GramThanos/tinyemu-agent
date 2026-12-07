@@ -17,7 +17,10 @@ import { emit } from './store.js';
 import { chatById, mainChatOf, S, stampText, anyRunning } from './state.js';
 import { contextOptions, keepAwake, settings } from './settings.js';
 import { connections, pickLabel, pickOf, sameModel } from './models.js';
-import { chatTools, currentSystem, debaterSystem, envOf, projectOf, refreshMemory, rt, skills, subSystem } from './world.js';
+import {
+    chatTools, currentSystem, debaterSystem, ensureScratchpad, envOf, projectOf, readScratchpadFile, refreshMemory, rt, skills, subSystem,
+    writeScratchpadFile,
+} from './world.js';
 import { debaterPolicy, modeById, subPolicy } from './modes.js';
 import { DEFAULT_MODE } from '../../js/modes.js';
 import { KEEP_RESULTS_OF } from '../../js/context.js';
@@ -27,6 +30,7 @@ import {
 } from './sessions.js';
 import { addUsage, countTool, ensureChatShape, logExchange } from './stats.js';
 import { choose, openSettings } from './dialogs.js';
+import { announceIdle, ownsChat, projectIdOf } from './tabs.js';
 
 /* The chat a tool call's ctx (or a sub-agent's) belongs to. */
 const chatOfCtx = (ctx) => chatById(ctx?.meta?.chatId);
@@ -70,7 +74,8 @@ const subSettings = {
  * their own (subView). */
 export const delegate = createDelegate({
     tools: null,   // always the caller's (ctx.tools)
-    system: (ctx) => subSystem(chatOfCtx(ctx) || S.chat),
+    // `meta` is the sub-agent's own (its chat's), for its scratchpad folder.
+    system: (ctx, meta) => subSystem(chatOfCtx(ctx) || S.chat, meta?.chatId),
     ...subSettings,
     ...subCounts,
     view: (info) => subView(info),
@@ -82,7 +87,7 @@ export const delegate = createDelegate({
  * chat of its own (debaterView). The debate's state goes on the chat that started
  * it (c.debates, by call), so a reload can carry it on. */
 export const debate = createDebate({
-    system: (ctx) => debaterSystem(chatOfCtx(ctx) || S.chat),
+    system: (ctx, meta) => debaterSystem(chatOfCtx(ctx) || S.chat, meta?.chatId),
     maxRounds: () => settings.debateMaxRounds,
     ...subSettings,
     ...subCounts,
@@ -111,16 +116,41 @@ export const todos = {
     },
 };
 
-/* Each agent's scratchpad (the scratchpad tool, Settings → Context Engineering), kept
- * on its chat's record like the to-do list, and carried through its compactions. */
+/* Each agent's scratchpad (the scratchpad tool, Settings → Context Engineering): the
+ * file SCRATCHPAD.md in its chat's scratchpad folder, which the agent may also
+ * change with its other tools. The chat's record keeps a copy (`c.scratchpad`),
+ * read again when the tool runs and before each message, because a compaction
+ * carries it without waiting. `c.notesInFile` says the file was written: until
+ * then (a chat from before the file) no file means the copy is all there is,
+ * and after, a missing file means the agent deleted it. */
+function keepNotes(c, text) {
+    if ((c.scratchpad || '') === text) return;
+    c.scratchpad = text;
+    saveChatSoon(c);
+    if (c === S.chat || mainChatOf(c) === S.chat) emit('ui');
+}
+async function refreshNotes(c) {
+    let text = await readScratchpadFile(c).catch(() => undefined);
+    if (text === null && c.notesInFile) text = '';
+    if (typeof text === 'string') keepNotes(c, text);
+    return text;
+}
 export const notes = {
-    get: (ctx) => chatOfCtx(ctx)?.scratchpad || '',
-    set(ctx, text) {
+    async get(ctx) {
+        const c = chatOfCtx(ctx);
+        if (!c) return '';
+        const text = await refreshNotes(c);
+        return typeof text === 'string' ? text : c.scratchpad || '';
+    },
+    async set(ctx, text) {
         const c = chatOfCtx(ctx);
         if (!c) throw new Error('this agent has no chat to keep a scratchpad in');
-        c.scratchpad = text;
+        // Ending in a newline, so a shell's `echo >>` starts a line of its own.
+        const file = text && !text.endsWith('\n') ? `${text}\n` : text;
+        await writeScratchpadFile(c, file);
+        c.notesInFile = true;
+        keepNotes(c, file);
         saveChatSoon(c);
-        if (c === S.chat || mainChatOf(c) === S.chat) emit('ui');
     },
 };
 
@@ -154,7 +184,9 @@ export function ensureAgent(s) {
             const provider = await connections.conversation(pick, { system: currentSystem(c), tools: tools.defs });
             if (s.building !== building || s.running) return s.agent;
             try { if (s.agent) c.history = s.agent.provider.exportHistory?.() ?? c.history; } catch { /* keep the last */ }
-            buildAgent(s, provider, pickLabel(pick), { quiet: !c.events.length, keepPending: !S.resumeAsked && !!c.turn?.running });
+            buildAgent(s, provider, pickLabel(pick), { quiet: !c.events.length, keepPending: !!c.turn?.running
+                // Until its resume is offered: at load, or when this tab takes the project over.
+                && (!S.resumeAsked || !ownsChat(c) || !!S.resumeFor?.has(projectIdOf(c))) });
             s.pick = pick;
             s.env?.leave(c.id);
             s.env = env;
@@ -352,6 +384,9 @@ export async function runTurn(s, work) {
         }
         changed();
         saveChatSoon(c, 0);
+        // A tab waiting for this project may ask for it now (src/app/tabs.js).
+        const pid = projectIdOf(c);
+        if (!S.chats.some((x) => projectIdOf(x) === pid && S.sessions.get(x.id)?.running)) setTimeout(() => announceIdle(pid), 500);
     }
 }
 
@@ -370,6 +405,10 @@ export async function startTurn(s, shown, expanded = null) {
         await rt(projectOf(s.chat)).links.sync().catch(() => {});
         // The project's memory file goes into the system prompt as it is now.
         await refreshMemory(projectOf(s.chat));
+        // Its scratchpad folder, made when the chat first sends; and the notes in it as
+        // the agent (or the user) may have left them, for a compaction to carry.
+        await ensureScratchpad(s.chat);
+        await refreshNotes(s.chat);
         return s.agent.send(expanded ?? await expandText(s, shown), signal);
     });
 }
@@ -397,6 +436,10 @@ export async function sendPrompt() {
         return;
     }
     if (!text) return;
+    if (!ownsChat(c)) {
+        addMessage('problem', 'This project is open in another tab, which runs its agents: send from there, or press Use it here above the message box.');
+        return;
+    }
     if (!s.agent || !sameModel(s.pick, pickOf(c)) || s.env !== envOf(c)) await ensureAgent(s);
     if (!s.agent) {
         if (!pickOf(c)) openSettings('models');
@@ -507,6 +550,7 @@ function subChat(info, { extra = {}, task = null, finished }) {
         S.chats.splice(at, 0, c);
     }
     c.status = 'running';
+    ensureScratchpad(c);   // its own folder; not waited for, the agent's first call comes later
     const s = sessionOf(c);
     const ps = parent ? S.sessions.get(parent.id) : null;
     s.label = ps?.label || '';
@@ -592,17 +636,19 @@ const debaterView = (info) => subChat(info, {
 const MAIN_RESUME_NOTE = '[The page was reloaded in the middle of your turn. Tool calls that were running did not '
     + 'finish (their results say so), except sub-agents and debates, which carried on and reported. Continue where you left off.]';
 
-export async function offerResume() {
-    if (S.resumeAsked) return;
-    const cut = S.chats.filter((c) => c.kind !== 'sub' && c.turn?.running && !S.sessions.get(c.id)?.running && pickOf(c));
+export async function offerResume({ only = null } = {}) {
+    if (S.resumeAsked && !only) return;
+    // Only this tab's projects (src/app/tabs.js): another tab may be running those turns right now.
+    const mine = (c) => ownsChat(c) && (!only || projectIdOf(c) === only);
+    const cut = S.chats.filter((c) => c.kind !== 'sub' && mine(c) && c.turn?.running && !S.sessions.get(c.id)?.running && pickOf(c));
     const stranded = (c) => S.chats.filter((x) => x.kind === 'sub' && x.parent === c.id && x.status === 'running');
-    if (!cut.length) { S.resumeAsked = true; markSubsInterrupted(S.chats); closeCut(); return; }
+    if (!cut.length) { S.resumeAsked = true; markSubsInterrupted(S.chats.filter(mine)); closeCut(mine); return; }
     const names = cut.map((c) => {
         const n = stranded(c).length;
         return `“${c.title}”${n ? ` with ${n} sub-agent${n === 1 ? '' : 's'} running` : ''}`;
     });
-    const choice = await choose('Carry on where the reload stopped?',
-        `The page was reloaded while the agent was working in ${names.join(', ')}. Resume it? `
+    const choice = await choose(only ? 'Carry on where the other tab stopped?' : 'Carry on where the reload stopped?',
+        `${only ? 'The tab that had this project was closed' : 'The page was reloaded'} while the agent was working in ${names.join(', ')}. Resume it here? `
         + 'Sub-agents carry on from their saved conversations, and when they report, the main agent goes on. '
         + 'Commands that were running were cut off and are not run again; the agent is told.', [
             { value: 'resume', label: 'Resume', hint: 'Each chat with its own model and environment.' },
@@ -615,15 +661,15 @@ export async function offerResume() {
         if (subs) for (const id of subs) resuming.add(id);
         else abandonTurn(c);
     }
-    markSubsInterrupted(S.chats.filter((x) => !resuming.has(x.id)));
-    closeCut();
+    markSubsInterrupted(S.chats.filter((x) => mine(x) && !resuming.has(x.id)));
+    closeCut(mine);
 }
 
 /* Chats whose turn was cut off but that can't be resumed (no model): their history
  * is closed when their agent is made, as for any other chat. */
-function closeCut() {
+function closeCut(mine = ownsChat) {
     for (const c of S.chats) {
-        if (c.kind === 'sub' || !c.turn?.running || S.sessions.get(c.id)?.running) continue;
+        if (c.kind === 'sub' || !mine(c) || !c.turn?.running || S.sessions.get(c.id)?.running) continue;
         abandonTurn(c);
     }
 }
@@ -703,17 +749,16 @@ function resumeCall(c, call, ctx) {
         if (!cut) return null;
         // Each debater from its chat's conversation, in speaking order; one that
         // never spoke (or whose conversation another kind of model wrote) starts afresh.
-        const base = debaterSystem(c);
         const providers = cut.state.agents.map((a, i) => {
             const chat = a.view?.chatId ? chatById(a.view.chatId) : null;
-            return chat ? forkWith(c, chat.history, debaterPrompt(base, cut.state.agents, i)) : null;
+            return chat ? forkWith(c, chat.history, debaterPrompt(debaterSystem(c, chat.id), cut.state.agents, i)) : null;
         });
         return debate.resume(call.input, ctx, { state: cut.state, providers });
     }
     if (name !== DELEGATE_TOOL) return null;
     const sub = subChatOf(c.id, call.id);
     if (!sub?.history) return null;
-    const provider = forkWith(c, sub.history, subSystem(c));
+    const provider = forkWith(c, sub.history, subSystem(c, sub.id));
     if (!provider) {
         markSubsInterrupted([sub]);
         return null;

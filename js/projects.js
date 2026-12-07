@@ -54,6 +54,12 @@ export function isProjectSnapshot(key, pid) {
     return key.startsWith(`tinyemu-agent-vm:${pid}:`);
 }
 
+/** The machine a saved state's key is of (see snapshotKey), or null. */
+export function snapshotDistro(key) {
+    if (key === 'tinyemu-agent-vm') return 'alpine-3.20-x86';
+    return /^tinyemu-agent-vm:(?:[^:]+:)?([^:]+)$/.exec(key)?.[1] ?? null;
+}
+
 /** Every volume a project keeps in this browser, by storage key: its workspace, the
  * tools' channel (`agent`) and its VMs' copy of the skills. */
 export const projectStorageKeys = (pid) => [workspaceKey(pid), bridgeKey(pid), skillsMirrorKey(pid)];

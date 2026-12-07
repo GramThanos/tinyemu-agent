@@ -5,23 +5,29 @@
  * SnapshotStore.clear() and localStorage, never deleting an IndexedDB database: a
  * worker (or the page) holds the volumes' databases open and would write them
  * back on the next flush. Linked folders are unlinked before a workspace is
- * emptied, as the Files tab does.
+ * emptied, as the Files tab does. WebLLM's downloaded models are in Cache Storage,
+ * which no worker holds, so those caches are deleted whole.
  */
 
 'use strict';
 
 import { SnapshotStore } from '../../deps/jsLab/lib/vm/index.js';
 import { SKILLS_VOLUME } from '../../js/skills.js';
+import { forgetBuiltin } from './builtinSkills.js';
 import { anyRunning, formatSize, plural, S } from './state.js';
 import { SETTINGS } from './settings.js';
 import { providerStore } from './models.js';
 import { MCP_KEY } from './mcpServers.js';
-import { ENV_VARS, pool, projectOf, projectStore, rt, runtimes, skills, skillsHost, VM_PREFS, WORKSPACE_VOLUME } from './world.js';
+import { ENV_VARS, pool, projectOf, projectStore, rt, runtimes, SCRATCHPADS_IN, skills, skillsHost, VM_PREFS, WORKSPACE_VOLUME } from './world.js';
 import { cardsOpen, dropSession, addMessage } from './sessions.js';
 import { deleteAllChats, newChatIn } from './chatOps.js';
 import { files } from './files.js';
 import { LAYOUT } from './layout.js';
 import { MODES_KEY } from '../../js/modes.js';
+import { deleteWebLLMCache, webllmCacheStats } from '../../js/providers/webllm.js';
+import { deleteMachine } from '../../js/machineImport.js';
+import { machinesRoot } from './machines.js';
+import { setWorkerOff, stopWorker } from './worker.js';
 
 /* A whole volume's files and bytes (folders not counted). */
 export async function volumeTotals(host, volume) {
@@ -58,13 +64,20 @@ export async function dataStats() {
     const states = await SnapshotStore.list().catch(() => []);
     rows.push(['Saved states', states.length
         ? `${plural(states.length, 'machine')}, ${formatSize(states.reduce((n, s) => n + s.size, 0))}` : 'none']);
+    const imported = S.imported.reduce((n, m) => n + (m.imported?.bytes || 0), 0);
+    rows.push(['Imported machines', S.imported.length ? `${plural(S.imported.length, 'machine')}, ${formatSize(imported)} (Settings → Machines)` : 'none']);
     rows.push(['MCP servers', S.mcpServers.length ? `${plural(S.mcpServers.length, 'server')}${S.mcpServers.some((x) => x.headers.length) ? ', with headers' : ''}` : 'none']);
+    const llm = await webllmCacheStats().catch(() => null);
+    rows.push(['In-browser models', llm?.files
+        ? `${plural(llm.models.length || 1, 'model')} downloaded${llm.bytes ? `, ${formatSize(llm.bytes)}` : ''}`
+            + (llm.models.length ? ` (${llm.models.join(', ')})` : '')
+        : 'none']);
     rows.push(['Providers', S.providers.length ? `${plural(S.providers.length, 'provider')}${S.providers.some((x) => x.apiKey) ? ', with API keys' : ''}` : 'none']);
     try {
         const est = await navigator.storage?.estimate?.();
         if (est?.usage != null) rows.push(['Browser storage', `${formatSize(est.usage)} used by this site${est.quota ? ` of ${formatSize(est.quota)} allowed` : ''}`]);
     } catch { /* no estimate */ }
-    return { rows, project: p.name, hasSkills: skills.list().length > 0, hasStates: states.length > 0 };
+    return { rows, project: p.name, hasSkills: skills.list().length > 0, hasStates: states.length > 0, hasModels: !!llm?.files };
 }
 
 /* The data buttons change what a running turn may be using, so not during one. */
@@ -75,15 +88,21 @@ export function dataBusy() {
 }
 
 /* Unlink every linked folder (the folders on the computer stay as they are), then
- * delete everything in the workspace. */
+ * delete everything in the workspace but the chats' scratchpad folders, which go
+ * with their chats. */
 async function emptyWorkspace(p) {
     const r = rt(p);
     for (const l of [...r.links.links]) await r.links.unlink(l.path);
-    for (const e of (await r.volumes.volumeList(WORKSPACE_VOLUME, '/')) || []) await r.volumes.volumeDelete(WORKSPACE_VOLUME, `/${e.name}`);
+    for (const e of (await r.volumes.volumeList(WORKSPACE_VOLUME, '/')) || []) {
+        if (`/${e.name}` !== SCRATCHPADS_IN) await r.volumes.volumeDelete(WORKSPACE_VOLUME, `/${e.name}`);
+    }
     await r.volumes.volumeFlush(WORKSPACE_VOLUME).catch(() => {});
 }
 async function deleteSkills() {
-    for (const e of (await skillsHost.volumeList(SKILLS_VOLUME, '/')) || []) await skillsHost.volumeDelete(SKILLS_VOLUME, `/${e.name}`);
+    for (const e of (await skillsHost.volumeList(SKILLS_VOLUME, '/')) || []) {
+        forgetBuiltin(e.name);   // a deleted built-in skill stays deleted (Settings → Skills restores it)
+        await skillsHost.volumeDelete(SKILLS_VOLUME, `/${e.name}`);
+    }
     await skillsHost.volumeFlush(SKILLS_VOLUME).catch(() => {});
     await skills.refresh().catch(() => {});
 }
@@ -130,6 +149,12 @@ export const DATA_ACTIONS = {
             addMessage('note', 'Deleted the saved states.');
         },
     },
+    models: {
+        ask: () => 'Delete the in-browser (WebGPU) models downloaded to this browser? A model that is loaded keeps '
+            + 'running until the page reloads; using one again downloads it again, which takes a while.',
+        busy: 'Deleting…',
+        async run() { await deleteWebLLMCache(); addMessage('note', 'Deleted the downloaded in-browser models.'); },
+    },
     chats: {
         ask: () => `Delete all ${S.chats.length} chats, with their messages and logs? The projects, workspaces and files stay. This can't be undone.`,
         busy: 'Deleting…',
@@ -155,7 +180,7 @@ export const DATA_ACTIONS = {
     },
     everything: {
         ask: () => 'Delete everything this page keeps in this browser: every project with its workspace, the skills, saved '
-            + 'states, chats, settings, the providers with their API keys, and the MCP servers with their headers? Then the '
+            + 'states, imported machines, downloaded in-browser models, chats, settings, the providers with their API keys, and the MCP servers with their headers? Then the '
             + 'page reloads. Linked folders are only unlinked: the folders on your computer stay as they are. This can\'t be undone.',
         busy: 'Deleting…',
         async run() {
@@ -163,6 +188,12 @@ export const DATA_ACTIONS = {
             for (const p of S.projects) await emptyWorkspace(p).catch(() => {});
             await deleteSkills();
             await SnapshotStore.clear();
+            await deleteWebLLMCache().catch(() => {});
+            // The imported machines, and the service worker that serves them (back to on, as a fresh page).
+            const root = await machinesRoot().catch(() => null);
+            if (root) for (const m of S.imported) await deleteMachine(root, m.name).catch(() => {});
+            await stopWorker().catch(() => {});
+            await setWorkerOff(false);
             await deleteAllChats();   // nothing to save on the way out
             providerStore.clear();
             try { localStorage.removeItem(MCP_KEY); } catch { /* none */ }

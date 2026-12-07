@@ -15,7 +15,9 @@ import { ENV_NAME } from '../../js/tools.js';
 import { emit } from './store.js';
 import { chatById, descendsFrom, formatSize, plural, S, writeJSON } from './state.js';
 import { pickOf } from './models.js';
-import { envOf, pool, projectById, projectOf, rt, runtimes, saveProjects, writeGuestEnv, WORKSPACE_VOLUME } from './world.js';
+import {
+    ensureScratchpad, envOf, pool, projectById, projectOf, removeScratchpad, rt, runtimes, saveProjects, writeGuestEnv, WORKSPACE_VOLUME,
+} from './world.js';
 import { volumeTotals } from './data.js';
 import {
     addMessage, addWelcome, chatStore, drawSession, dropSession, logTopic, saveChat, saveChatSoon, sessionOf, unsaved, cancelSaves,
@@ -25,6 +27,7 @@ import { ensureAgent } from './agents.js';
 import { files } from './files.js';
 import { view } from './layout.js';
 import { choose, closeProject } from './dialogs.js';
+import { announceChat, claim, ownsChat } from './tabs.js';
 
 export const ACTIVE_CHAT = 'tinyemu-agent-active-chat';
 
@@ -39,7 +42,12 @@ export function showChat(c) {
     if (!s.drawn) drawSession(s);
     if (!c.events.length && c.kind !== 'sub') addWelcome(s);
     S.importedLog = null;
-    if (projectOf(c) !== before) files.show(projectOf(c));
+    if (projectOf(c) !== before) {
+        files.show(projectOf(c));
+        // This tab owns the project now, unless another does (src/app/tabs.js).
+        claim(projectOf(c).id);
+    }
+    files.showChat(c);
     // The chat on screen keeps its VM from being paused for idleness.
     if (beforeEnv) beforeEnv.lastActive = Date.now();
     ensureAgent(s);
@@ -58,6 +66,10 @@ export async function switchChat(id) {
 /* A new chat in a project, with its defaults: the project's environment, and its
  * model or else the one the open chat uses. */
 export async function newChatIn(p = projectOf(S.chat)) {
+    if (!(await claim(p.id))) {
+        if (S.chat) addMessage('problem', `${p.name} is open in another tab of this page: start the chat there, or press Use it here first.`);
+        return;
+    }
     const c = ensureChatShape(newChat());
     c.project = p.id;
     c.env = envKey(p.env);
@@ -66,7 +78,8 @@ export async function newChatIn(p = projectOf(S.chat)) {
     c.mode = S.chat && S.chat.kind !== 'sub' && S.chat.mode ? S.chat.mode : undefined;
     if (p.collapsed) { p.collapsed = false; saveProjects(); }
     S.chats.push(c);
-    await chatStore.put(c).catch(() => {});
+    await chatStore.put(c).then(() => announceChat(c)).catch(() => {});
+    ensureScratchpad(c);   // its scratchpad folder, without waiting (sending makes it too)
     envOf(c).join(c.id);
     await switchChat(c.id);
     emit('focus-prompt');
@@ -75,17 +88,25 @@ export async function newChatIn(p = projectOf(S.chat)) {
 /* A chat goes with its sub-agents' chats; anything of them still working stops.
  * If no other chat uses its environment, the page asks whether to delete that too. */
 export async function deleteChat(c) {
+    if (!ownsChat(c)) {
+        addMessage('problem', 'This chat\'s project is open in another tab of this page: delete it there, or press Use it here first.');
+        return;
+    }
     const family = [c, ...S.chats.filter((x) => descendsFrom(x, c))];
     const busy = family.some((x) => S.sessions.get(x.id)?.running);
     const subs = family.length - 1;
     if ((c.events.length || busy) && !confirm(`Delete the chat "${c.title}"`
         + (subs ? ` and its ${subs} sub-agent chat${subs === 1 ? '' : 's'}` : '') + '? '
         + (busy ? 'Its agent is working, and will be stopped. ' : '')
-        + 'Its messages and log go; the workspace and files stay. This can\'t be undone.')) return;
+        + 'Its messages, log and scratchpad folder go; the workspace stays. This can\'t be undone.')) return;
     const env = c.kind === 'sub' ? null : envOf(c);
     for (const x of family) S.sessions.get(x.id)?.running?.abort();
     S.chats = S.chats.filter((x) => !family.includes(x));
-    for (const x of family) { unsaved.delete(x); await chatStore.delete(x.id).catch(() => {}); }
+    for (const x of family) {
+        unsaved.delete(x);
+        await chatStore.delete(x.id).then(() => announceChat(x, true)).catch(() => {});
+        await removeScratchpad(x);
+    }
     const wasOpen = family.includes(S.chat);
     for (const x of family) if (x !== S.chat) dropSession(x);
     if (env) {
@@ -133,7 +154,8 @@ export function removeFinishedSub(c) {
     if (S.chat === c && !parent) return false;
     S.chats = S.chats.filter((x) => x !== c);
     unsaved.delete(c);
-    chatStore.delete(c.id).catch(() => {});
+    chatStore.delete(c.id).then(() => announceChat(c, true)).catch(() => {});
+    removeScratchpad(c);
     if (S.chat === c) {
         S.chat = null;
         showChat(parent);
@@ -159,6 +181,7 @@ export function renameChat(c) {
 export async function deleteAllChats() {
     cancelSaves();
     await chatStore.clear().catch(() => {});
+    for (const c of S.chats) await removeScratchpad(c);
     try { localStorage.removeItem(ACTIVE_CHAT); } catch { /* none */ }
     for (const e of pool.all()) for (const id of [...e.users]) e.leave(id);
     S.chats = [];

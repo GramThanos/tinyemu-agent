@@ -44,7 +44,12 @@ Three layers:
 | `js/providerStore.js`, `js/providers/*.js`, `js/extraBody.js` | Providers, presets, per-model settings, `Connections`; one file per wire format; `history.js` edits any of them by turns; the user's extra request fields |
 | `js/modes.js`, `js/mcp.js`, `js/skills.js`, `js/projects.js`, `js/volumes.js` | Modes; MCP client and hub; skills; project records and storage keys; `VolumeHost` |
 | `js/GuestBridge.js`, `js/bashjs.js`, `js/LinkedFolders.js` | The guest channel; bash in bash.js; linked folders |
+| `js/python.js`, `js/pyodideWorker.js` | Python in bash.js: the commands, the mirror of the files, Pyodide's worker |
 | `js/figures.js`, `js/compaction.js`, `js/chats.js`, `js/pause.js`, `js/keepAwake.js`, `js/distros.js`, `js/zip.js` | Figures; compaction helpers; chat store; the pause-aware clock; keeping the page awake; where machines come from; zips |
+| `js/machineImport.js`, `src/app/imported.js`, `public/sw.js`, `src/app/worker.js` | Machines imported from a release's `.tar`: reading it into OPFS; importing and deleting (Settings → Machines); the service worker that serves them and previews, and managing it (Settings → Service worker) |
+| `js/preview.js`, `src/app/preview.js` | Sandboxed previews of workspace files: headers, paths, CSS; the documents the page builds |
+| `src/app/tabs.js` | The page in several tabs: project ownership (Web Locks), handing over, other tabs' chats |
+| `skills/`, `src/app/builtinSkills.js` | The built-in skills (docx, xlsx, pptx, pdf; `_shared/` files copied into several), bundled as text and installed into the library at boot |
 | `vite.config.js` | The build, the dev server (no-store; local distros from `TINYEMU_DISTROS`), the release's extra files |
 | `tests/*.test.mjs` | Node tests: tools and loop, projects, providers, modes and to-dos, context engineering, MCP (against `tests/fixtures/mcpServer.mjs`) |
 
@@ -117,12 +122,30 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   two in step.
 - **Page-served files** only for paths the guest really has on that volume: `..`
   always goes to the guest, and a VM whose `/proc/mounts` lacks a 9p mount gets none.
-- **bash in bash.js:** bash.js 1.0.0 drops the backslash of `\(` and `\)`, so
-  `createJsBridge` quotes them; drop that once bash.js is fixed. It has no abort
-  signal or per-call cwd: `run()` races a timer and `cd`s first. A pure-CPU loop runs
-  on microtasks, so only `maxLoopIterations` bounds it. Calls in one session run one
+- **bash in bash.js:** it has no per-call cwd, so `run()` `cd`s first. Each `exec()`
+  gets the call's signal: without one a pure-CPU loop runs on microtasks, frozen
+  until `maxLoopIterations` (a million since bash.js 1.1.0, ~15 s); with one, its
+  loops yield to the event loop every 1024 iterations, so a stop or timeout ends it.
+  `run()` still answers at once when cut off (a utility already running, such as a
+  long `sort`, finishes first). Calls in one session run one
   at a time, which is what lets a session's file callbacks attribute writes to its
   current call (`written`); keep the callbacks per session.
+- **Python in bash.js is Pyodide on a mirror** (`js/python.js`): Python's files are
+  synchronous and the volumes aren't, so the files are copied in before a run (only
+  those whose signature, `size:mtime:ino:gen`, moved) and what Python changed is
+  copied back after it. The worker keeps the volume's mtime on what it was given,
+  which is how it tells Python's writes. Runs are one at a time per bash.js.
+  bash.js's commands are global: a python command finds its session by `stat` of
+  `SESSION_PATH`, which the session's callbacks answer, so keep that in `tracked`.
+  A cut-off run ends the worker (`signal` per call) unless it hasn't started Python
+  (`cancel`); a new worker starts with an empty mirror (`reset`).
+- **Python's worker starts from a `data:` URL** (its source imported `?raw`), so its
+  origin is opaque and the model's Python can't open this site's IndexedDB: keep it
+  that way, and keep `pyodideWorker.js` free of imports but Pyodide's own (pinned,
+  `PYODIDE_VERSION`; PyPI wheels pinned in `PYPI_PACKAGES`, installed `deps=False`).
+  The CSP allows `data:` workers for it. Chrome before 150 (or with the change off
+  by policy) gives a `data:` worker the page's origin, so the worker runs nothing
+  unless `self.origin` is `'null'`: keep that check.
 - **Escaping:** paths go into scripts through `shQuote`; large or binary input goes
   in as a file. Never interpolate model input unquoted.
 - **The tool list is dynamic:** `tools.defs` is read at each send (skills, MCP
@@ -137,7 +160,10 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **ask_user, the to-do tools and the scratchpad are the page's.** ask_user never reaches a
   sub-agent and doesn't wait for the VM; `validateInput` checks top-level types only,
   `askQuestions` the items. To-do lists are per agent, on its chat record
-  (`ctx.meta.chatId`), and never touch the guest.
+  (`ctx.meta.chatId`), and never touch the guest. The scratchpad's notes are the file
+  `SCRATCHPAD.md` in the chat's scratchpad folder, read and written through the
+  project's volume host (not the guest); `c.scratchpad` is a copy, refreshed at each
+  call and send, because a compaction's `carry` can't wait for a read.
 - Grow `tests/tools.test.mjs` with every tool change.
 
 ### Projects and environments
@@ -157,6 +183,17 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   is. Fresh boot (`discard()`) makes new tools, which the page hands to the chats.
 - **The default project keeps the storage keys from before projects**, so old
   workspaces, chats and saved states still load.
+- **Scratchpad folders are a folder of the workspace volume**, `/.scratchpads/<chat
+  id>`, seen at `/scratchpads/<chat id>`: no 9p slot is left for a volume. A mount
+  may name a folder of its volume (`MOUNTS`' third field, `onMount`), which bash.js
+  and page-served files use; the guest bind-mounts it in `PREPARE`, not
+  `BOOTSTRAP`, so a VM resumed from an older saved state gets it too. A chat's
+  folder is made by `ensureScratchpad` (a new chat, every send, a sub-agent's or
+  debater's chat) and deleted by `removeScratchpad` wherever a chat record goes; a
+  new way of deleting chats must call it. The Files tab hides `.scratchpads` in the
+  workspace, and Settings → Data's Empty workspace keeps it.
+- **A sub-agent's or debater's prompt is made after its view** (`system(ctx,
+  meta)`), so `SCRATCHPAD_DIR` is its own chat's folder, not the delegating chat's.
 
 ### Skills
 - **Three JS volumes of at most four** (`agent`, `workspace`, `skills`): the engine
@@ -172,6 +209,23 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   is invalid).
 - **Settings is a modal dialog:** report imports there (`skillsNote`), never in the
   chat behind it.
+- **Built-in skills are `skills/<id>/`,** bundled with `import.meta.glob` (`?raw`), and
+  written into the library at boot like imported ones (`installBuiltins`). A file of
+  `skills/_shared/` goes into the skills `SHARED` names. A release replaces only a copy
+  whose hash is the one the page last wrote (`settings.builtinSkills.installed`): an
+  edited copy, or a user's skill with that id, stays. A deleted one stays deleted
+  (`removed`): a new way of deleting skills must call `forgetBuiltin`.
+- **Their Python is Pyodide's, in bash.js:** only the packages `js/python.js` installs,
+  or Pyodide's own (loaded when the *main* script imports them; a helper module's imports
+  aren't seen, so the skill tells the model to import such a package itself). Python
+  stays loaded between commands, so a library that picks a backend at import keeps its
+  first choice: pypdf's AES (`pdf_aes.enable_aes`). There is no LibreOffice, pandoc or
+  poppler, and the model can't see images: a skill checks its output with scripts that
+  print text. Every script gets the SPDX header, and `tests/tools.test.mjs` checks each
+  skill's frontmatter and the scripts its `SKILL.md` names.
+- **Test a skill's Python in the browser:** a bash.js chat and `agentDemo.tools.run(
+  'bash', …)`. Node has no Pyodide. Editing a file under `skills/` reloads the dev page,
+  and the reload installs the new copy (an unedited one).
 
 ### MCP servers
 - **Streamable HTTP only.** Keep `Accept` with both types, `MCP-Protocol-Version` after
@@ -293,7 +347,8 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   callbacks note what each call changed outside /tmp; bash.js's own `wrote` flag goes
   to `ctx.out.wrote`). The VM can't tell (`written` null), so its bash calls never
   count: counting every command would never let a reviewer that runs the tests
-  agree. The prompts tell debaters to change files with edit and write.
+  agree. The prompts tell debaters to change files with edit and write. A path under
+  `/scratchpads` is never a change: a debater's folder is its own.
 - **Its state is plain JSON** (`save(state, ctx)`, before and after every turn, null
   at the end), kept on the chat that started it (`c.debates[callId]`). A resume
   rebuilds each debater from its chat's history, and one with none starts again from
@@ -342,6 +397,10 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **A new tool a built-in mode should turn off** goes in that mode's `tools`; a mode
   saved before the tool existed lacks it in `known`, and `modeShape` adds the
   built-in choice. A record with no `known` counts as knowing every tool but debate.
+- **A built-in prompt is saved only if edited** (`ModeStore.save`), so an unedited
+  one takes a release's new prompt. Earlier releases saved them all: `PAST_PROMPTS`
+  holds those prompts' hashes, and a saved one loads as today's. Don't add to it;
+  changing a built-in prompt needs nothing more.
 
 ### The page
 - **State lives in `src/app` as plain objects changed in place; React subscribes to
@@ -409,8 +468,51 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 
 ### Machines, the engine and the site
 - **The distro list is TinyEMU-distros' `manifest.json`,** read at each load; without
-  it only `DEFAULT_DISTRO` is offered. The `-lite` images (`init=/bin/sh`) are what
-  the agent expects.
+  it only `DEFAULT_DISTRO` is offered. The `-lite` and `-agentic` images
+  (`init=/bin/sh`) are what the agent expects.
+- **Imported machines** (`js/machineImport.js`, `src/app/imported.js`): a release's
+  `<name>.tar`, too big for the Pages (the agentic images), kept in OPFS
+  (`tinyemu-machines/<name>/`, `machine.json` written last) and served by the page's
+  service worker (`public/sw.js`) under `machines/<name>/`, so the engine boots, streams
+  and fingerprints it as one on the Pages. The worker is plain JS in `public/` (a
+  service worker controls only its own folder and below, and the bundle's files are in
+  `assets/`), so it imports nothing: its constants are checked against the module's by
+  the tests. It answers only its paths and lets everything else through, caching
+  nothing. A VM of an imported machine starts only once the worker controls the page
+  (`host.prepare`, `serveMachines` in `src/app/worker.js`; a hard reload asks it to
+  `claim`). Importing over a machine or deleting it discards its VMs in every project
+  and its saved states (`snapshotDistro`). Settings → Service worker can turn it off
+  (`workerOff()`): everything that starts it goes through `serveMachines`, which refuses
+  then.
+- **Previews of workspace files** (`js/preview.js`, `src/app/preview.js`): served under
+  `preview/<token>/<path>`; the worker asks the page (a MessageChannel per request, every
+  tab at once; only the one that made the token answers), since the workspace is the
+  page's. **Every preview response carries a CSP `sandbox` without `allow-same-origin`**
+  (`previewHeaders`), and the worker refuses an answer that doesn't: an opaque origin is
+  what keeps a previewed page's scripts out of the site's storage and keys. Keep both
+  checks. An opaque document isn't controlled by the worker, so its subresources can't be
+  served: the page inlines them as `data:` URLs (`inlineHtml`), and rewrites links to
+  previews (navigations are served). Markdown gets no script at all (its CSP). The
+  preview iframe has no `sandbox` attribute (some embedded browsers refuse such frames;
+  the header does the job). showdown's HTML goes only into that sandboxed document,
+  never the page's DOM.
+
+### Several tabs
+- **One tab owns a project** (`src/app/tabs.js`, a Web Lock per project): only it runs
+  the project's turns and VMs and writes its volumes, chats and linked folders. A project's
+  volumes and chats are loaded whole and saved whole per tab, so a second writer would
+  undo the first's work, and a second tab's `offerResume`/`closeCut` would close a turn
+  still running in the first. So: `saveChat` saves only owned chats; `VolumeHost`'s
+  `readOnly` refuses writes and skips its timed saves; `links.sync` does nothing; the
+  pool's `prepare` refuses a VM; `sendPrompt`, `newChatIn` and `deleteChat` refuse;
+  `offerResume` and `closeCut` look only at owned chats. A new way of writing a project's
+  data must check `owns(pid)` too.
+- **Handing over:** the owner saves its chats, pauses its VMs and saves its volumes
+  (`letGo`) before releasing the lock; the new owner reloads volumes and chats
+  (`gained`, `VolumeHost.reload`) and offers to resume. A tab that doesn't own a project
+  it shows queues for its lock, so it takes over when the owner closes. Owners announce
+  saved and deleted chats over a BroadcastChannel; other tabs replace their copy
+  (`replaceChat`), never one with a turn running.
 - **Every boot goes through `agentConfig`:** no network, the JS volumes in the next
   free `fsN`, `${ASSET_BASE}` resolved. It boots a `data:` config, which needs engine
   v2026-11-23 or later.
@@ -463,7 +565,8 @@ publishes the release, move `ENGINE` in `js/distros.js` to it.
   committed. Provider SDKs load from a pinned CDN URL only when chosen; anything
   loaded only sometimes goes through `import()`.
 - **Every source file** starts with `SPDX-License-Identifier: GPL-3.0-or-later` and a
-  header comment on its job.
+  header comment on its job (a skill's `SKILL.md` excepted: it starts with its
+  frontmatter).
 - **Match the surrounding code:** ES modules, `'use strict'` (not in `.jsx`), function
   components and hooks, four-space indents, comments that say why, not what.
 - **Update README.md** for any change a user would notice, and this file for any new

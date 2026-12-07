@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * FilesPane.jsx — the Files tab: the open chat's project's /workspace
- * (src/app/files.js). Folders, a text preview, ticks for downloading or deleting
+ * FilesPane.jsx — the Files tab: the open chat's project's /workspace, or the
+ * open chat's scratchpad folder (src/app/files.js). Folders, a text preview, ticks for downloading or deleting
  * several, uploads (buttons or dropping files and folders, onto the folder or a
  * folder row), and linked folders. Names come from the guest: text only.
  */
@@ -33,7 +33,7 @@ function Row({ r, target }) {
     return (
         <div className={`file${r.dir ? ' dir' : ''}${r.top ? ' inert' : ''}${target ? ' drop-target' : ''}`} role="listitem" tabIndex={r.top ? -1 : 0}
             data-drop-dir={r.dir && !r.top ? r.full : undefined}
-            title={r.self ? 'This folder: list it again' : r.up ? (r.top ? 'The workspace is the top folder' : 'The folder above') : undefined}
+            title={r.self ? 'This folder: list it again' : r.up ? (r.top ? 'This is the top folder' : 'The folder above') : undefined}
             onClick={go} onKeyDown={(e) => { if (e.key === 'Enter') go(); }}>
             {nav ? <span /> : (
                 // A tick selects the row; it doesn't open it.
@@ -75,9 +75,10 @@ export default function FilesPane({ active }) {
     const tasks = [...files.tasks.values()];
     const links = rt(projectOf(S.chat)).links;
     const waiting = links.needingPermission.length;
-    const crumbs = [['/', files.root]];
-    let at = '';
-    for (const part of files.path.split('/').filter(Boolean)) { at += `/${part}`; crumbs.push([at, part]); }
+    const scratch = files.where === 'scratchpad';
+    const crumbs = [[files.top, files.root]];
+    let at = files.top === '/' ? '' : files.top;
+    for (const part of files.path.slice(at.length).split('/').filter(Boolean)) { at += `/${part}`; crumbs.push([at, part]); }
 
     async function linkFolder() {
         if (!(await pickAndLink())) linkPick.current?.click();
@@ -104,6 +105,11 @@ export default function FilesPane({ active }) {
             <div id="filesBar">
                 <input id="filesAll" type="checkbox" ref={selectAll} aria-label="Select everything in this folder" title="Select everything in this folder"
                     disabled={!names.length} checked={n > 0 && n === names.length} onChange={(e) => files.selectAll(e.target.checked)} />
+                <select id="filesWhere" aria-label="Show" value={files.where} onChange={(e) => files.setWhere(e.target.value)}
+                    title="The project's workspace, which its chats share, or the open chat's own scratchpad folder">
+                    <option value="workspace">Workspace</option>
+                    <option value="scratchpad" disabled={!S.chat}>Scratchpad</option>
+                </select>
                 <nav id="crumbs" aria-label="Folder">
                     {crumbs.map(([path, label], i) => [
                         i ? '/' : null,
@@ -122,8 +128,8 @@ export default function FilesPane({ active }) {
                     title="Delete the ticked files and folders (linked folders are unlinked)"><Icon name="trash" size={12} />{`Delete (${n})`}</button>}
                 {waiting > 0 && <button id="filesReconnect" onClick={reconnectLinks}
                     title="Give the browser access again to the linked folders on your computer"><Icon name="reload" size={12} />{`Reconnect (${waiting})`}</button>}
-                <button id="filesLink" disabled={files.linkBusy} onClick={linkFolder}
-                    title={canLink ? 'Link a folder on your computer into this folder: its files are copied here and kept in sync'
+                <button id="filesLink" disabled={files.linkBusy || scratch} onClick={linkFolder}
+                    title={scratch ? 'Folders are linked into the workspace, not a scratchpad' : canLink ? 'Link a folder on your computer into this folder: its files are copied here and kept in sync'
                         : 'Copy a folder from your computer into this folder. This browser can\'t give a page lasting access to a folder, so it is a one-time copy, not kept in sync (Chrome and Edge can link one).'}>
                     <Icon name={canLink ? 'link' : 'folderAdd'} size={12} />{canLink ? 'Link folder' : 'Copy folder in'}</button>
                 <button id="filesRefresh" title="List the folder again" aria-label="Refresh" onClick={() => files.refresh()}><Icon name="reload" size={12} /></button>
@@ -147,11 +153,26 @@ export default function FilesPane({ active }) {
                 <div id="filePreview">
                     <div id="previewBar">
                         <span id="previewName">{files.preview.title}</span>
+                        {files.preview.kind && (
+                            <button id="previewRender" aria-pressed={!!files.preview.url} onClick={() => files.showRendered(!files.preview.url)}
+                                title={files.preview.url ? 'Show the file\'s text' : 'Show it rendered, sandboxed: it can\'t reach this page, its keys or other projects'}>
+                                <Icon name={files.preview.url ? 'fileText' : 'expand'} size={12} />{files.preview.url ? 'Text' : 'Rendered'}</button>
+                        )}
+                        {files.preview.kind && (
+                            <button id="previewOpen" onClick={() => files.openPreviewTab()}
+                                title="Open it rendered in a tab of its own, sandboxed; links to other files of the workspace work there">
+                                <Icon name="external" size={12} />Open preview</button>
+                        )}
                         <button onClick={() => files.download(files.preview.path)}><Icon name="download" size={12} />Download</button>
                         <button onClick={() => files.delete(files.preview.path)}><Icon name="trash" size={12} />Delete</button>
                         <button onClick={() => files.closePreview()}><Icon name="close" size={12} />Close</button>
                     </div>
-                    <pre id="previewBody">{files.preview.text}</pre>
+                    {files.preview.url
+                        // Sandboxed by the CSP the service worker serves every preview with (an
+                        // opaque origin). No sandbox attribute: some embedded browsers refuse to load
+                        // a frame that has one, and it would add nothing the header doesn't.
+                        ? <iframe id="previewFrame" title={`${files.preview.title}, rendered`} src={files.preview.url} referrerPolicy="no-referrer" />
+                        : <pre id="previewBody">{files.preview.text}</pre>}
                 </div>
             )}
         </div>

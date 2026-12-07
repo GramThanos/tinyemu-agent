@@ -24,6 +24,7 @@
 
 import { pauses } from './pause.js';
 import { SKILL_TOOL, skillToolDef } from './skills.js';
+import { PYTHON_VERSION_SHORT } from './python.js';
 
 export const DEFAULT_CWD = '/workspace';
 
@@ -138,14 +139,14 @@ export function movedNote(to, shell = null) {
         : `The working directory is now ${to}: later bash commands, and relative paths in read, edit, write, glob and grep, start there.`;
 }
 
-/* What bash.js runs besides its builtins (deps/bash.js, Settings → Features). */
+/* What bash.js runs besides its builtins (deps/bash.js, Settings → Features), and python (js/python.js). */
 export const BASHJS_UTILITIES = 'cat, ls, mkdir, rm, mv, dirname, head, tail, wc, nl, sort, uniq, cut, grep, rg, find, sed, awk, diff, patch, date, echo, printf';
 
 /** The Bash tool as it runs in bash.js, in the page, instead of in the VM. */
 export function bashJsDef(defaultMs = BASH_DEFAULT_MS) {
     return {
         name: BASH_TOOL,
-        description: `Runs a command in bash.js, a bash interpreter inside the page, not in the VM. It understands bash itself (pipes, redirections, here-documents, variables, functions, if/for/while/case, $(...), globs), and besides the builtins only these commands exist: ${BASHJS_UTILITIES}. No other program runs: no python, make, apk, curl, git or compilers. Its filesystem has only /workspace and /agent/skills (the same files the VM sees) and /tmp (in memory, not the VM's /tmp); files are UTF-8 text. A shell keeps its directory, variables and functions between calls. Output is stdout and stderr merged. Background jobs (&) run to completion before the call returns.`,
+        description: `Runs a command in bash.js, a bash interpreter inside the page, not in the VM. It understands bash itself (pipes, redirections, here-documents, variables, functions, if/for/while/case, $(...), globs), and besides the builtins only these commands exist: ${BASHJS_UTILITIES}, and python (also python3, python3.N): Python ${PYTHON_VERSION_SHORT} (Pyodide) with its standard library and pandas, numpy, openpyxl, python-docx, python-pptx, pypdf, pyyaml and pillow (PIL). No other program runs: no pip, make, apk, curl, git or compilers, and Python has no subprocesses, sockets or interactive mode (pass a script, -c, or code on stdin). Its filesystem has only /workspace, /scratchpads and /agent/skills (the same files the VM sees) and /tmp (in memory, not the VM's /tmp); files are UTF-8 text to bash.js, Python reads and writes them byte for byte. The first python command of a page loads Python and its packages, which can take a minute. A shell keeps its directory, variables and functions between calls. Output is stdout and stderr merged. Background jobs (&) run to completion before the call returns.`,
         input_schema: {
             type: 'object',
             properties: {
@@ -407,7 +408,7 @@ export const SCRATCHPAD_MAX = 20000;   // characters a scratchpad holds
  * the conversation, so it survives compactions (js/context.js carries it). */
 export const SCRATCHPAD_DEF = {
     name: SCRATCHPAD_TOOL,
-    description: 'Your scratchpad for this task: notes kept outside the conversation, which survive when the conversation is summarized or trimmed to save space (they are shown to you again then). Write down what you must not lose: the plan, decisions and their reasons, findings, paths, what is left to do. "read" returns it; "write" replaces it with text; "append" adds text as new lines. Keep it short and current.',
+    description: 'Your scratchpad for this task: notes kept outside the conversation, which survive when the conversation is summarized or trimmed to save space (they are shown to you again then). They are the file SCRATCHPAD.md in your scratchpad folder, so your other tools can read and change them too. Write down what you must not lose: the plan, decisions and their reasons, findings, paths, what is left to do. "read" returns it; "write" replaces it with text; "append" adds text as new lines. Keep it short and current.',
     input_schema: {
         type: 'object',
         properties: {

@@ -32,12 +32,13 @@ const NAME = /^[\w-][\w.-]*$/;   // distro and file names: one flat directory, n
  * (js/providers/claude.js, webllm.js), so an injected script can't load more.
  * Requests go anywhere over http(s): models, MCP servers and local servers are
  * the user's to choose. The engine's `new Function` runs in jsLab's worker, which
- * this doesn't cover; WebLLM needs 'wasm-unsafe-eval'. Not in the dev server,
+ * this doesn't cover; WebLLM needs 'wasm-unsafe-eval'. Python's worker
+ * (js/python.js) starts from a data: URL, so its origin is opaque. Not in the dev server,
  * whose React refresh needs an inline script. */
 const CSP = [
     "default-src 'self'",
     "script-src 'self' 'wasm-unsafe-eval' https://esm.sh https://esm.run https://cdn.jsdelivr.net",
-    "worker-src 'self' blob:",
+    "worker-src 'self' blob: data:",
     "connect-src 'self' https: http: data: blob:",
     "img-src 'self' data: blob:",
     "style-src 'self' 'unsafe-inline'",

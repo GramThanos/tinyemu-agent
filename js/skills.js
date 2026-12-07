@@ -12,6 +12,10 @@
  *   - the `skill` tool lists every skill's description, and calling it returns
  *     the instructions, so the model can pull one in when a task matches.
  *
+ * Built-in skills ship with the page (skills/ in the source) and are written into the
+ * library like imported ones (installBuiltins): a release updates a copy the user
+ * hasn't edited, and one the user deleted stays deleted until restored.
+ *
  * The list is read straight from IndexedDB at page load, so it is there before
  * the VM boots. Once the VM runs, its in-memory copy of the volume is the live
  * one (the guest can change it too), and every read and write goes through it.
@@ -152,12 +156,61 @@ export function groupSkillFiles(items) {
     return { skills, problems };
 }
 
+/**
+ * A fingerprint of a skill's files ({path, text}), whatever their order: FNV-1a over
+ * each path and text, sorted by path. Tells an unedited built-in copy from an edited one.
+ */
+export function skillHash(files) {
+    let h = 0x811c9dc5;
+    const feed = (s) => {
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 0x01000193) >>> 0;
+        }
+    };
+    for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+        feed(f.path);
+        feed('\0');
+        feed(f.text);
+        feed('\0');
+    }
+    return h.toString(16).padStart(8, '0');
+}
+
+/**
+ * Group bundled skill files ({'/skills/<id>/<path>': text}) into built-in skills. A file
+ * under `_shared/` goes into each skill `shared` names for it (shared file -> skill ids),
+ * at scripts/<name>, so one copy in the source serves several skills.
+ * @returns {{id:string, files:{path:string, text:string}[], hash:string}[]}
+ */
+export function bundleBuiltins(sources, shared = {}) {
+    const byId = new Map();
+    const common = new Map();
+    for (const [full, text] of Object.entries(sources)) {
+        const m = full.match(/(?:^|\/)skills\/([^/]+)\/(.+)$/);
+        if (!m) continue;
+        const [, id, path] = m;
+        if (id === '_shared') { common.set(path, text); continue; }
+        if (!ID_RE.test(id)) continue;
+        if (!byId.has(id)) byId.set(id, []);
+        byId.get(id).push({ path, text });
+    }
+    for (const [name, ids] of Object.entries(shared)) {
+        if (!common.has(name)) continue;
+        for (const id of ids) byId.get(id)?.push({ path: `scripts/${name}`, text: common.get(name) });
+    }
+    return [...byId].filter(([, files]) => files.some((f) => f.path === SKILL_FILE))
+        .map(([id, files]) => ({ id, files, hash: skillHash(files) }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+}
+
 export class SkillLibrary {
     /** @param {{isEnabled?: (id:string) => boolean}} [o]  the user's per-skill switch, read at each use */
     constructor({ isEnabled = () => true } = {}) {
         this.isEnabled = isEnabled;
         this.vm = null;
         this.skills = [];        // [{id, name, description}], sorted by id
+        this.builtins = new Map();   // the page's built-in skills: id -> {id, files, hash}
         this._store = null;      // the volume as IndexedDB held it at page load
         this._listeners = new Set();
     }
@@ -295,6 +348,79 @@ export class SkillLibrary {
         if (!this.vm) throw new Error('The VM is still starting; try again once it runs.');
         await this.vm.volumeDelete(SKILLS_VOLUME, `/${id}`);
         await this.vm.volumeFlush(SKILLS_VOLUME).catch(() => {});
+        return this.refresh();
+    }
+
+    /* ---- built-in skills: shipped with the page, kept in the library like imported ones ---- */
+
+    /** The library's copy of a skill as {path, text}, or null when it has no SKILL.md. */
+    async _copyOf(id) {
+        const list = await this.files(id).catch(() => []);
+        if (!list.some((f) => f.path === SKILL_FILE)) return null;
+        const out = [];
+        for (const f of list) {
+            const bytes = await this.readFile(id, f.path);
+            out.push({ path: f.path, text: bytes ? DEC.decode(bytes) : '' });
+        }
+        return out;
+    }
+
+    async _write(id, files) {
+        const enc = new TextEncoder();
+        await this.vm.volumeDelete(SKILLS_VOLUME, `/${id}`).catch(() => {});
+        for (const f of files) await this.vm.volumePutFile(SKILLS_VOLUME, `/${id}/${f.path}`, enc.encode(f.text));
+    }
+
+    /**
+     * Put the built-in skills in the library, the way a release would want them, without
+     * undoing the user's choices. For each one the user hasn't deleted (`state.removed`):
+     * missing -> written; the copy this page last wrote, unedited (its hash is
+     * `state.installed[id]`) -> replaced by this release's; edited, or a skill of the
+     * user's own with that id -> left alone. Records what it wrote in state.installed.
+     * @param {{id, files, hash}[]} builtins  (bundleBuiltins)
+     * @param {{removed:string[], installed:Object<string,string>}} state  changed in place
+     * @returns {Promise<{written:string[], kept:string[]}>}
+     */
+    async installBuiltins(builtins, state) {
+        this.builtins = new Map(builtins.map((b) => [b.id, b]));
+        const written = [];
+        const kept = [];
+        if (!this.vm) return { written, kept };
+        for (const b of builtins) {
+            if (state.removed.includes(b.id)) continue;
+            const copy = await this._copyOf(b.id);
+            const now = copy && skillHash(copy);
+            if (now === b.hash) { state.installed[b.id] = b.hash; continue; }
+            if (copy && now !== state.installed[b.id]) { kept.push(b.id); continue; }
+            await this._write(b.id, b.files);
+            state.installed[b.id] = b.hash;
+            written.push(b.id);
+        }
+        if (written.length) await this.vm.volumeFlush(SKILLS_VOLUME).catch(() => {});
+        await this.refresh();
+        return { written, kept };
+    }
+
+    /** Whether id is one of the page's built-in skills. */
+    isBuiltin(id) { return !!this.builtins?.has(id); }
+
+    /** Whether the library's copy of a built-in skill differs from this release's. */
+    async builtinEdited(id) {
+        const b = this.builtins?.get(id);
+        if (!b) return false;
+        const copy = await this._copyOf(id);
+        return !copy || skillHash(copy) !== b.hash;
+    }
+
+    /** Write this release's copy of a built-in skill over the library's. */
+    async resetBuiltin(id, state) {
+        const b = this.builtins?.get(id);
+        if (!b) throw new Error(`"${id}" is not a built-in skill.`);
+        if (!this.vm) throw new Error('The skills library is not ready yet; try again.');
+        await this._write(id, b.files);
+        await this.vm.volumeFlush(SKILLS_VOLUME).catch(() => {});
+        state.removed = state.removed.filter((x) => x !== id);
+        state.installed[id] = b.hash;
         return this.refresh();
     }
 }

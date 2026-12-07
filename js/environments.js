@@ -30,7 +30,7 @@
 
 'use strict';
 
-import { GuestBridge, VOLUME, WORKSPACE, WORKSPACE_VOLUME } from './GuestBridge.js';
+import { GuestBridge, SCRATCHPADS, SCRATCHPADS_IN, VOLUME, WORKSPACE, WORKSPACE_VOLUME } from './GuestBridge.js';
 import { createTools } from './tools.js';
 import { createJsBash } from './bashjs.js';
 import { SKILLS_DIR, SKILLS_VOLUME } from './skills.js';
@@ -41,7 +41,16 @@ const ENC = new TextEncoder();
 export const IDLE_PAUSE_MS = 10 * 60 * 1000;
 /* How long stopping a failed VM waits for it to flush the volumes. */
 const FAILED_FLUSH_MS = 5000;
-export const MOUNTS = [[WORKSPACE, WORKSPACE_VOLUME], [SKILLS_DIR, SKILLS_VOLUME]];
+/* [path in the guest, volume, folder in the volume (default its root)]. */
+export const MOUNTS = [[WORKSPACE, WORKSPACE_VOLUME], [SKILLS_DIR, SKILLS_VOLUME], [SCRATCHPADS, WORKSPACE_VOLUME, SCRATCHPADS_IN]];
+
+/** Where a guest path is in the volumes: { volume, path } or null. */
+export function onMount(path, mounts = MOUNTS) {
+    for (const [dir, volume, base = ''] of mounts) {
+        if (path === dir || path.startsWith(`${dir}/`)) return { volume, path: `${base}${path.slice(dir.length)}` || '/' };
+    }
+    return null;
+}
 const TERM_KEEP = 200000;
 
 /* Boot progress recognized in the kernel log, after the page's own stages. */
@@ -83,9 +92,7 @@ export function createJsBridge(runner, { shell = '__tools' } = {}) {
             if (Object.keys(inputs).length || outputs.length) {
                 return { rc: 1, out: ENC.encode('This needs the VM: bash.js has no $AGENT_DIR.\n'), files: {}, cwd };
             }
-            // bash.js drops the backslash of \( and \) (find's grouping); quoted, they get through.
-            const command = script.replace(/\\([()])/g, '\'$1\'');
-            const r = await runner.run({ command, shell, cwd, env: {}, timeoutMs, signal });
+            const r = await runner.run({ command: script, shell, cwd, env: {}, timeoutMs, signal });
             return { rc: r.rc, out: ENC.encode(r.out || ''), files: {}, cwd: r.cwd || cwd, timedOut: !!r.timedOut, aborted: !!r.aborted };
         },
         syncClock: async () => {},
@@ -171,10 +178,7 @@ export class Environment {
             mounted: () => this.kind === 'bashjs' || this.mounted,
             route(path) {
                 if (!this.mounted() || !host.settings().pageFiles) return null;
-                for (const [dir, volume] of MOUNTS) {
-                    if (path === dir || path.startsWith(`${dir}/`)) return { volume, path: path.slice(dir.length) || '/' };
-                }
-                return null;
+                return onMount(path);
             },
             list: (volume, dir) => vols.volumeList(volume, dir),
             get: (volume, path) => vols.volumeGetFile(volume, path),
@@ -200,13 +204,8 @@ export class Environment {
         if (this.kind === 'bashjs') {
             const runner = createJsBash({ vm: () => vols, mounts: MOUNTS });
             this.jsBash = runner;
-            // bash.js always serves /workspace and /agent/skills from the page.
-            files.route = (path) => {
-                for (const [dir, volume] of MOUNTS) {
-                    if (path === dir || path.startsWith(`${dir}/`)) return { volume, path: path.slice(dir.length) || '/' };
-                }
-                return null;
-            };
+            // bash.js always serves /workspace, /scratchpads and /agent/skills from the page.
+            files.route = (path) => onMount(path);
             return createTools(createJsBridge(runner), { ...common, jsBash: () => runner, sync: () => host.sync(this) });
         }
         // The VM starts (or resumes) when a call first needs it.
@@ -275,6 +274,7 @@ export class Environment {
         this.error = null;
         this._set('starting', 'loading the emulator');
         const opts = host.vmOptions(this.spec, this.volumeSpecs());
+        await host.prepare?.(opts, this);   // what must be in place before the engine reads the config
         this.fingerprint = await host.fingerprint(opts).catch(() => null);
         const saved = this.fingerprint ? await host.snapshots.load(this.snapshotKey, this.fingerprint).catch(() => null) : null;
         if (saved) this.saved = { at: saved.savedAt, size: saved.blob.size };
@@ -424,8 +424,9 @@ export class Environment {
         }, 400);
     }
 
-    /* The page serves Read, Edit and Write of /workspace and /agent/skills only
-     * while the guest has those volumes mounted there. */
+    /* The page serves Read, Edit and Write of /workspace, /scratchpads and
+     * /agent/skills only while the guest has those volumes mounted there (the
+     * scratchpads' bind mount shows as 9p too). */
     async _checkMounts() {
         try {
             const r = await this.bridge.exec({ script: 'cat /proc/mounts', timeoutMs: 20000, graceMs: 5000 });
@@ -530,6 +531,7 @@ export class Environment {
                 await this.pool.host.snapshots.delete(this.snapshotKey).catch(() => {});
                 this.saved = null;
             }
+            this.jsBash?.dispose?.();         // and a new Python
             this.tools = this._makeTools();   // new shells
             this._set(this.kind === 'bashjs' ? 'ready' : 'off');
         });
@@ -546,7 +548,7 @@ export class Environment {
  *   vmOptions(spec, volumes), distroLabel(name), settings(), skills (SkillLibrary),
  *   skillsVolumes (the library's VolumeHost), skillsVersion(), sync(env),
  *   delegate, debate?, ask, isToolEnabled, bashTimeoutMs, bashKeepLines?, extraTools?, writeGuestEnv?, noteBoot?,
- *   isOpen(chatId) (the chat on screen)
+ *   isOpen(chatId) (the chat on screen), prepare?(opts, env) (awaited before a VM is made; throws to refuse)
  */
 export class EnvironmentPool {
     constructor(host, { idleMs = () => IDLE_PAUSE_MS } = {}) {

@@ -28,8 +28,11 @@ export class VolumeHost {
      * @param {{name:string, storageKey:string}[]} specs  the volumes, by name
      * @param {object} [o]
      * @param {(spec) => Promise<object>} [o.open]  opens a store (tests pass one in memory)
+     * @param {() => boolean} [o.readOnly]  true while another tab owns the volumes: writes
+     *   are refused and the page's copies never saved (they would overwrite that tab's)
      */
-    constructor(specs, { open = null } = {}) {
+    constructor(specs, { open = null, readOnly = () => false } = {}) {
+        this.readOnly = readOnly;
         this.specs = new Map(specs.map((s) => [s.name, { backend: 'indexeddb', type: 'files', ...s }]));
         this._open = open || ((spec) => Fs9pStore.fromSpec(spec));
         this.stores = new Map();   // name -> Fs9pStore, while the page holds it
@@ -75,7 +78,27 @@ export class VolumeHost {
     }
 
     async flushPage() {
+        if (this.readOnly()) return;
         for (const s of this.stores.values()) await s.flush?.();
+    }
+
+    /**
+     * Forget the page's copies, unsaved, and read the volumes again: another tab
+     * changed them while this one held them read-only. Not while a VM holds them.
+     */
+    reload() {
+        return this._gated(async () => {
+            if (this.vm || this._closed) return;
+            await this._ready?.catch?.(() => {});
+            clearInterval(this._timer);
+            this._timer = 0;
+            for (const st of this.stores.values()) await st.backend?.close?.();
+            this.stores.clear();
+            this._ready = null;
+            this.version++;
+            await this.open();
+            this._emit();
+        });
     }
 
     /**
@@ -140,21 +163,25 @@ export class VolumeHost {
     }
 
     volumePutFile(name, path, data) {
+        if (this.readOnly()) return Promise.reject(new ReadOnlyError());
         this.version++;
         return this._call(name, (vm) => vm.volumePutFile(name, path, data), (s) => s.putFile(path, data || new Uint8Array(0)));
     }
 
     volumeDelete(name, path) {
+        if (this.readOnly()) return Promise.reject(new ReadOnlyError());
         this.version++;
         return this._call(name, (vm) => vm.volumeDelete(name, path), (s) => s.removePath(path));
     }
 
     volumeMkdir(name, path) {
+        if (this.readOnly()) return Promise.reject(new ReadOnlyError());
         this.version++;
         return this._call(name, (vm) => vm.volumeMkdir(name, path), (s) => { s._mkdirp(path); return 0; });
     }
 
     volumeRename(name, from, to) {
+        if (this.readOnly()) return Promise.reject(new ReadOnlyError());
         this.version++;
         return this._call(name, (vm) => vm.volumeRename(name, from, to), (s) => s.rename(from, to));
     }
@@ -182,6 +209,14 @@ export class VolumeHost {
             this.stores.clear();
             this._ready = Promise.resolve();
         });
+    }
+}
+
+/** A write to volumes another tab owns. */
+export class ReadOnlyError extends Error {
+    constructor() {
+        super('this project is open in another tab, which owns its files: use that tab, or take the project over in this one');
+        this.name = 'ReadOnlyError';
     }
 }
 

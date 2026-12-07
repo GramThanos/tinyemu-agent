@@ -19,7 +19,8 @@
  * named follows them). `known` is the tools there were when it was last saved: a
  * built-in mode saved before a tool existed gets the built-in choice for it.
  *
- * Kept in localStorage as the list of modes, built-in ones included as edited; a
+ * Kept in localStorage as the list of modes, built-in ones included as edited (a
+ * built-in prompt only if edited, so an unedited one follows the release); a
  * built-in one missing from the list is its default. Before modes, Settings had one
  * edited system prompt: the first load makes it the build mode's.
  */
@@ -36,7 +37,9 @@ export const DEBATER_MODE = 'debater';
 /* What every built-in prompt starts with: who the agent is, on which model, where. */
 const BASE = 'You are TinyEMU, an AI agent running on {{VAR_MODEL_NAME}} (model id {{VAR_MODEL_ID}}). '
     + 'You have access to a sandbox ({{VAR_ARCH}}, {{VAR_OS_NAME}}), a bit slow and without internet access (no need to install anything). '
-    + 'You work under the `/workspace` folder. Keep a to-do list (todo_write) for work of several steps, so the user can follow it.';
+    + 'You work under the `/workspace` folder, which every agent of the project shares. '
+    + 'Your own scratchpad folder is `{{VAR_SCRATCHPAD_DIR}}`: for temporary files only you use (drafts, logs, intermediate results); it is deleted with your chat, so put anything to keep in `/workspace`, and leave the other folders under `/scratchpads` alone. '
+    + 'Keep a to-do list (todo_write) for work of several steps, so the user can follow it.';
 
 export const BUILD_PROMPT = `${BASE}
 
@@ -67,6 +70,30 @@ export const BUILTIN_MODES = [
 const OVERRIDES = new Set(['on', 'off']);
 const builtinOf = (id) => BUILTIN_MODES.find((m) => m.id === id) || null;
 
+/* A short hash of a text (cyrb53), to recognise the prompts below without keeping them. */
+function textHash(s) {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 2654435761);
+        h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/* The built-in prompts earlier releases shipped, by hash. Those saved every built-in
+ * mode's prompt, edited or not: one of these was never edited, so it loads as today's.
+ * Since then an unedited prompt isn't saved (ModeStore.save), so this list stays as it is. */
+const PAST_PROMPTS = {
+    build: ['2rnwvn5wf7', '2a3sxelep62'],
+    plan: ['3orc7y74jv', 'lhq85dccu8'],
+    [SUB_MODE]: ['1o4jii756vi', '175ejma2kcn'],
+    [DEBATER_MODE]: ['phb5w1u3lj'],
+};
+const shippedBefore = (id, prompt) => typeof prompt === 'string' && !!PAST_PROMPTS[id]?.includes(textHash(prompt));
+
 /** A mode record as kept: known fields only, a built-in one's defaults filled in. */
 export function modeShape(m) {
     if (!m || typeof m !== 'object') return null;
@@ -89,7 +116,7 @@ export function modeShape(m) {
         id,
         name: str(m.name, base?.name || id).trim().slice(0, 40),
         description: typeof m.description === 'string' ? m.description.slice(0, 200) : base?.description || '',
-        prompt: str(m.prompt, base?.prompt || BUILD_PROMPT),
+        prompt: base && shippedBefore(id, m.prompt) ? base.prompt : str(m.prompt, base?.prompt || BUILD_PROMPT),
         hidden: typeof m.hidden === 'boolean' ? m.hidden : !!base?.hidden,
         // The sub-agent and debater modes are the built-in ones; others can't take their place.
         sub: !!base?.sub,
@@ -163,8 +190,15 @@ export class ModeStore {
         return { modes, migrated };
     }
 
+    /* A built-in mode's prompt is saved only if edited, so an unedited one follows
+     * the release: a later release's prompt reaches it. */
     save(modes) {
-        try { this.storage?.setItem(MODES_KEY, JSON.stringify(modes.map(modeShape).filter(Boolean))); return true; } catch { return false; }
+        const kept = modes.map(modeShape).filter(Boolean).map((m) => {
+            if (!m.builtin || m.prompt !== builtinOf(m.id).prompt) return m;
+            const { prompt, ...rest } = m;
+            return rest;
+        });
+        try { this.storage?.setItem(MODES_KEY, JSON.stringify(kept)); return true; } catch { return false; }
     }
 
     clear() { try { this.storage?.removeItem(MODES_KEY); } catch { /* nothing saved */ } }

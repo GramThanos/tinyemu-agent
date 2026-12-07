@@ -38,6 +38,9 @@ await test('the built-in modes: build first and offered, plan without Edit, Writ
     assert.equal(modePolicy(plan, 'write'), false);
     assert.equal(modePolicy(plan, DEBATE_TOOL), false);
     assert.equal(modePolicy(build, DEBATE_TOOL), undefined);
+    // Every built-in prompt tells the agent where its own scratchpad folder is.
+    for (const m of modes) assert.match(m.prompt, /\{\{VAR_SCRATCHPAD_DIR\}\}/);
+    assert.match(renderPrompt(build.prompt, { SCRATCHPAD_DIR: '/scratchpads/abc' }), /folder is `\/scratchpads\/abc`/);
     assert.equal(modePolicy(plan, 'bash'), undefined);
     assert.equal(modePolicy(sub, DELEGATE_TOOL), false);
     assert.equal(modePolicy(sub, ASK_TOOL), false);
@@ -95,6 +98,28 @@ await test('the user\'s modes are kept after the built-in ones; a bad record is 
     assert.deepEqual(modeShape({ ...known, tools: {} }).tools, {});
     // A user's own mode saved before it follows Tools for it.
     assert.deepEqual(modeShape({ id: 'mine', name: 'Mine', prompt: 'P', tools: {} }).tools, {});
+});
+
+await test('a built-in prompt saved unedited follows the release; an edited one stays', () => {
+    // The last release's prompts: before the scratchpad folder.
+    const before = (p) => p.replace('folder, which every agent of the project shares. ', 'folder. ')
+        .replace(/Your own scratchpad folder is .*?alone\. /, '');
+    const storage = memory();
+    storage.setItem(MODES_KEY, JSON.stringify(BUILTIN_MODES.map((m, i) => ({ ...m, prompt: i === 1 ? 'My plan prompt' : before(m.prompt) }))));
+    const store = new ModeStore({ storage });
+    const { modes } = store.load();
+    assert.equal(modes[0].prompt, BUILTIN_MODES[0].prompt);
+    assert.equal(modes[1].prompt, 'My plan prompt');
+    assert.equal(modes[2].prompt, BUILTIN_MODES[2].prompt);
+    assert.equal(modes[3].prompt, BUILTIN_MODES[3].prompt);
+    assert.ok(isDefault(modes[0]) && !isDefault(modes[1]));
+    // Saved again: the unedited prompts aren't, the edited one is, and both load back.
+    store.save(modes);
+    const saved = JSON.parse(storage.getItem(MODES_KEY));
+    assert.ok(!('prompt' in saved[0]) && saved[1].prompt === 'My plan prompt');
+    assert.deepEqual(store.load().modes.map((m) => m.prompt), modes.map((m) => m.prompt));
+    // A user's mode keeps its prompt, even one that is a built-in's.
+    assert.equal(modeShape({ id: 'mine', name: 'Mine', prompt: before(BUILTIN_MODES[0].prompt) }).prompt, before(BUILTIN_MODES[0].prompt));
 });
 
 await test('a view\'s policy turns tools on or off over the defaults; excluded tools stay out', async () => {

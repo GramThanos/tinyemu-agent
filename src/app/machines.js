@@ -5,12 +5,14 @@
  * The distros are TinyEMU-distros' (js/distros.js), listed by its Pages'
  * manifest.json; without it only the default is offered. A distro name that isn't
  * a plain folder name is ignored, so nothing can point outside those Pages; ?cfg=
- * boots any other config, as the default project's "custom" machine.
+ * boots any other config, as the default project's "custom" machine. Machines
+ * imported from a file (src/app/imported.js) are served by the page itself.
  */
 
 'use strict';
 
 import { agentConfig, DISTROS_PAGES, distroLabel, ENGINE, parseManifest } from '../../js/distros.js';
+import { listMachines, MACHINES_PATH } from '../../js/machineImport.js';
 import { params, readJSON, S, writeJSON } from './state.js';
 
 export const DEFAULT_DISTRO = 'debian-13-riscv64-lite';
@@ -27,8 +29,32 @@ export async function loadDistros() {
         S.distroList = parseManifest(await r.json(), url);
     } catch (e) { S.distroProblem = `${url}: ${e.message}`; }
 }
+/* ---- machines imported from a file (js/machineImport.js) ----------------------
+ * Served by the page's service worker (public/sw.js) under machines/<name>/, so
+ * they boot as one on the Pages does. One imported under a name the Pages also
+ * have is the one used. */
+
+export const machinesRoot = async () => {
+    if (!navigator.storage?.getDirectory) throw new Error('this browser has no origin private file system, where imported machines are kept');
+    return navigator.storage.getDirectory();
+};
+export const importedConfigUrl = (name) => new URL(`${MACHINES_PATH}${name}/config.cfg`, location.href).href;
+export const isImportedConfig = (url) => typeof url === 'string' && url.startsWith(new URL(MACHINES_PATH, location.href).href);
+const importedEntry = (m) => ({
+    name: m.name,
+    label: distroLabel(m.name, m.arch),
+    arch: m.arch,
+    description: `${distroLabel(m.name, m.arch)}, imported from ${m.source || 'a file'}`,
+    config: importedConfigUrl(m.name),
+    imported: m,
+});
+
+export async function loadImported() {
+    try { S.imported = (await listMachines(await machinesRoot())).map(importedEntry); } catch { S.imported = []; }
+}
+
 // One not in the list (offline, or a name it lacks) is still looked for there.
-export const distroInfo = (name) => S.distroList.find((d) => d.name === name) || {
+export const distroInfo = (name) => S.imported.find((d) => d.name === name) || S.distroList.find((d) => d.name === name) || {
     name,
     label: name === DEFAULT_DISTRO ? distroLabel(name, 'riscv64') : name,
     arch: /riscv64/.test(name) ? 'riscv64' : /riscv32/.test(name) ? 'riscv32' : 'x86',
@@ -36,8 +62,14 @@ export const distroInfo = (name) => S.distroList.find((d) => d.name === name) ||
     config: new URL(`${name}/config.cfg`, DISTROS_PAGES).href,
 };
 const runnable = (d) => ENGINE_ARCHES.includes(d.arch);
-/* The machines a chat can pick: the manifest's runnable ones, or just the default. */
-export const machineChoices = () => (S.distroList.length ? S.distroList.filter(runnable) : [distroInfo(DEFAULT_DISTRO)]);
+/* The machines a chat can pick: the imported ones, then the manifest's runnable
+ * ones (or just the default without it). */
+export const machineChoices = () => {
+    const imported = S.imported.filter(runnable);
+    const pages = (S.distroList.length ? S.distroList.filter(runnable) : [distroInfo(DEFAULT_DISTRO)])
+        .filter((d) => !imported.some((m) => m.name === d.name));
+    return [...imported, ...pages];
+};
 const plainLabel = (d) => (d.label || d.name).replace(/\s*\([^)]*\)$/, '');
 export const envLabelOf = (key) => {
     if (key === 'bashjs') return 'bash.js';

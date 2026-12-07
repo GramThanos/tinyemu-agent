@@ -59,6 +59,7 @@ export class ChatStore {
         });
     }
     all() { return this._op('readonly', (s) => s.getAll()); }
+    get(id) { return this._op('readonly', (s) => s.get(id)); }
     put(chat) { return this._op('readwrite', (s) => s.put(chat)); }
     delete(id) { return this._op('readwrite', (s) => s.delete(id)); }
     clear() { return this._op('readwrite', (s) => s.clear()); }
@@ -68,6 +69,7 @@ export class ChatStore {
 export class MemoryChatStore {
     constructor() { this.items = new Map(); }
     async all() { return [...this.items.values()].map((c) => structuredClone(c)); }
+    async get(id) { const c = this.items.get(id); return c ? structuredClone(c) : undefined; }
     async put(chat) { this.items.set(chat.id, structuredClone(chat)); }
     async delete(id) { this.items.delete(id); }
     async clear() { this.items.clear(); }

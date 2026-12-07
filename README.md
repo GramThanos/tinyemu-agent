@@ -5,7 +5,8 @@ in an **environment**: [bash.js](https://github.com/gramthanos/bash.js) in the p
 or a Linux VM, TinyEMU's x86 or RISC-V emulator compiled to WebAssembly. Chats are
 grouped into **projects**, each with its own files. The model gets six tools (`read`,
 `edit`, `write`, `glob`, `grep` and `bash`), and they all act in the chat's environment, plus a
-`skill` tool for any [skills](#skills) you import, a `delegate` tool that hands a task
+`skill` tool for the [skills](#skills) (built-in ones for Word, Excel, PowerPoint and PDF
+files, and any you import), a `delegate` tool that hands a task
 to a sub-agent, a `debate` tool in which agents take turns on a topic until they
 agree, `ask_user`, with which it asks you questions, and a to-do list
 (`todo_write`, `todo_read`). You can turn any of
@@ -272,13 +273,30 @@ in it.
 
 **Environments.** A chat's tools run in one of its project's environments:
 - **bash.js**, in the page: bash and its own utilities (cat, ls, grep, rg, find, sed,
-  awk, sort, diff, patch and a few more) on `/workspace`, `/agent/skills` and an
-  in-memory `/tmp`; nothing else, so no python, make or compiler. It starts at once,
+  awk, sort, diff, patch and a few more) on `/workspace`, `/scratchpads`, `/agent/skills` and an
+  in-memory `/tmp`, and **Python** (below); nothing else, so no make, pip or compiler. It starts at once,
   works while a VM is busy, and costs nothing idle. Files are treated as UTF-8 text,
   and `run_in_background` isn't offered. The bash tool's description says all this,
-  so the model knows. A command can't be interrupted inside bash.js: Stop and the
-  timeout answer at once, and the command finishes on its own (its loops are
-  bounded).
+  so the model knows. Stop and the timeout answer at once, and the command ends at
+  its next command or loop iteration (a utility already running, such as a long
+  `sort`, finishes first).
+
+  **Python in bash.js:** `python`, `python3` and `python3.N` (any N, all the same
+  Python) run CPython 3.14 compiled to WebAssembly ([Pyodide](https://pyodide.org)
+  314.0.8), with its standard library (`shutil`, `zipfile`, `tarfile` with xz, ...)
+  and pandas, numpy, openpyxl, python-docx, python-pptx, pypdf, pyyaml and pillow.
+  A script, `-c`, `-m` or code on stdin (`python3 - <<'EOF'`) works, in pipelines too;
+  there is no interactive mode, subprocess or pip. An import of another of
+  [Pyodide's packages](https://pyodide.org/en/stable/usage/packages-in-pyodide.html)
+  in the script loads it. The first `python` command after the page loads starts
+  Python in a worker of its own and loads the packages (about 25 MB from jsDelivr
+  and PyPI the first time, then from the browser's cache: a few seconds).
+  Python sees the same files as bash.js and reads and writes them byte for byte:
+  Pyodide's files are a copy in memory, brought up to date before each command
+  and copied back after it, so only what changed travels. A stop or a timeout while
+  Python runs ends its worker, and what that command changed isn't kept. Python can
+  reach the network (`pyodide.http`), but not the page: its worker has no origin of
+  its own, so it can't open this site's storage.
 - **A TinyEMU machine** (see [Machines](#machines)): a real Linux, root, with its own
   programs.
 
@@ -299,6 +317,30 @@ VMs of different projects run side by side; each takes its memory (128 to 512 MB
 next tool call that needs it resumes it. A VM nobody works in, none of whose chats is
 open, is paused by itself after 10 minutes (Settings → Agent; 0 turns it off). The
 **Environment** tab's **Pause** does it at once.
+
+**Several tabs.** The page can be open in several tabs, and each project is worked on
+by one of them at a time: the first tab to open it **owns** it, runs its agents and
+machines, and writes its files and chats. Another tab that opens the project shows a
+bar above the message box, and its chats read-only, updated each time the owning tab
+saves them; it can't send, start the project's machines, change its files or chats,
+or sync its linked folders. (A project's workspace and chats are kept whole in each
+tab and saved back whole, so two tabs writing them would undo each other's work;
+and a tab that opened during another's turn would take that turn for one a reload
+cut off.)
+- **Use it here** asks the owning tab for the project. It lets go once nothing works
+  in it there: its chats are saved, its VMs paused (their state saved), its files
+  saved, and this tab reads them all again and carries on, resuming the VM where the
+  other one paused. While the other tab works, the bar says so, and the project moves
+  over when its turn ends.
+- **Take it now** (only while the other tab works) takes it at once, after asking:
+  that tab's turn is cut off and its VM stops without saving.
+- **Closing the owning tab** (or a crash) hands the project to a tab that has it
+  open, which offers to resume a turn that tab was running.
+
+Each tab owns the projects it opened first; different projects work in different
+tabs side by side. Browsers without Web Locks (all current ones have them) work as
+before, every tab on everything. The skills library and the settings are shared by
+every tab, with the last one written winning.
 
 **Deleting a chat** whose VM no other chat of the project uses asks whether to delete
 the VM too: **Delete the environment** stops it and deletes its saved state (the next
@@ -468,12 +510,32 @@ the page closes; a save writes only the files changed since the last one. While 
 of the project runs, the VM holds the folder and the page reads and writes it through
 the VM; otherwise the page holds it itself.
 
+### Scratchpad folders
+
+Each chat's agent also has a folder of its own, `/scratchpads/<chat id>`, for
+temporary files only it uses (drafts, logs, intermediate results). Its instructions
+say where it is (`{{VAR_SCRATCHPAD_DIR}}`) and ask it to keep anything worth keeping
+in `/workspace` instead and to leave other chats' folders alone; nothing enforces
+that, as every chat's tools can reach every folder. Sub-agents and debaters have
+folders of their own too. A chat's folder is made when the chat starts (and again
+before each message, if it went), and deleted with the chat: deleting it, a finished
+sub-agent's chat going (Settings → Agent), deleting every chat, or deleting the
+project. The scratchpad tool (Settings → Context Engineering) keeps its notes in the
+folder, as `SCRATCHPAD.md`.
+
+The folders are kept in the project's workspace storage, as `/workspace/.scratchpads`,
+which a VM mounts at `/scratchpads` too (bash.js maps it the same way); the Files
+tab's workspace view hides `.scratchpads`, and **Empty workspace** leaves it.
+
 The panel's **Files** tab shows the open chat's project's folder, so it works even
-while a VM boots, or with none. In it you can:
+while a VM boots, or with none; its **Workspace** list switches to **Scratchpad**,
+the open chat's scratchpad folder (folders can't be linked there). In it you can:
 - open folders, and go back with the path at the top or the `..` row (greyed out at
   the top, `/workspace`); the `.` row lists the folder again, as the refresh button
   does;
 - click a file to preview it, if it is text and under 2 MB;
+- for an HTML, Markdown or SVG file, **Rendered** shows it rendered in the panel, and
+  **Open preview** in a tab of its own (see [Previews](#previews));
 - download or delete the previewed file;
 - download any row with its download button: a file as itself, a folder as
   `<name>.zip` with everything in it;
@@ -492,6 +554,27 @@ spinner too.
 
 The list refreshes after every tool call of a chat in that project. **Refresh** picks
 up changes made from the console.
+
+#### Previews
+
+A page, report or document the agent wrote can be seen as it renders, without letting
+it near the rest of the page:
+- **HTML** runs as a page of its own, scripts included. The files it uses from the
+  workspace (images, stylesheets, scripts, fonts, with paths relative to it) are put
+  into it; what it loads from the web loads as usual. Links to other workspace files
+  open their previews. A module script's own `import`s and `fetch()` of workspace
+  files don't work: the page is sealed off from the workspace except for what was put
+  in it.
+- **Markdown** is rendered to a page (tables, task lists, code, images from the
+  workspace), with no script at all: HTML written in the file shows but can't run.
+- **SVG** is shown as it is.
+
+Every preview is served by the page's service worker
+([public/sw.js](public/sw.js), see [Service worker](#service-worker)) with a
+`Content-Security-Policy: sandbox`, so its origin is opaque: it can't read this site's
+storage (the projects, chats and API keys), call this page, or reach another
+project's files. It is built from the workspace as it is when opened (**Text** then
+**Rendered** again shows changes), and works while the tab that opened it is open.
 
 ### Linked folders
 
@@ -574,6 +657,33 @@ its `@id` is left as you typed it. Its files stay in `/agent/skills`, where the
 agent's other tools can still see them. The choice is kept in this browser with the
 settings; a deleted skill's is forgotten, so importing it again turns it on.
 
+#### Built-in skills
+
+The page comes with four skills for office files. They use the Python of the bash.js
+environment (Pyodide, with python-docx, openpyxl, XlsxWriter, python-pptx, pypdf,
+pandas, lxml and Pillow), and their scripts are in each skill's `scripts/` folder:
+
+| Skill | For | Its scripts |
+|---|---|---|
+| `@docx` | Word documents: creating, reading, editing, find and replace that keeps formatting, tracked changes, comments, fields (page numbers, table of contents), templates | `docx_read.py` (a document as Markdown), `docx_tools.py`, `ooxml.py` |
+| `@xlsx` | Excel workbooks: formulas, formatting, charts, pandas, financial-model conventions | `xlsx_read.py` (cells by coordinate), `xlsx_check.py` (computes the formulas in Python, reports errors, and can store the results in the file), `ooxml.py` |
+| `@pptx` | PowerPoint decks: 16:9 decks, layouts, native charts, notes, templates, slide design | `pptx_read.py`, `pptx_tools.py` (duplicate, delete, move slides; replace text), `pptx_check.py` (off-slide shapes, likely overflow, overlaps, empty placeholders), `ooxml.py` |
+| `@pdf` | PDFs: reading text with positions, merging, splitting, stamping, encrypting, filling forms with or without fields, and creating PDFs | `pdf_read.py`, `pdf_forms.py`, `pdfgen.py` (a pure-Python PDF writer with the standard fonts; also Markdown to PDF), `pdf_aes.py` |
+
+bash.js has no LibreOffice, Office, pandoc or poppler, so the skills tell the agent to
+check its work with these scripts (it can't render a page) and to say what it couldn't
+check. In a VM they work only if the system has the same Python packages; the skills
+say how to check, and suggest bash.js otherwise. They were written with Anthropic's
+[docx, xlsx, pptx and pdf skills](https://github.com/anthropics/skills) (Apache-2.0) as
+a guide, for this page's environment.
+
+Built-in skills are written into the library when the page loads, and are marked
+*built-in* in Settings → Skills. A new release updates a built-in skill only if you
+haven't changed its files. **Reset** puts the page's copy back, over your changes.
+**Delete** removes one until you press **Restore built-in skills**, which appears
+above the list while any is deleted. Importing a skill with a built-in skill's id
+replaces it, and the page then leaves it as you imported it.
+
 Skills are one library for every project, kept in this browser (IndexedDB), and are
 at `/agent/skills/<id>` in every environment, so the agent's tools can read and run a
 skill's files. bash.js and the page work on the library itself. A VM gets a copy,
@@ -631,6 +741,41 @@ state, and, while the tab is open (sampled every 2 s):
 Under it, the project's environments, with the chats using each, and **Pause** and
 **Delete** (see [Projects and environments](#projects-and-environments)).
 
+#### Imported machines
+
+Some systems are too big for TinyEMU-distros' site and are only on its
+[releases](https://github.com/GramThanos/TinyEMU-distros/releases/latest): the
+**agentic** images (Debian 13 for x86 and riscv64, with Python and Node and their
+libraries for spreadsheets, documents, slides and PDFs, pandoc, ImageMagick, git and
+more), about 400 MB each. A page can't download a release's files itself (GitHub
+doesn't allow another site to read them), so:
+1. download the system's `<name>.tar` from the release (not its `-rootfs.img.gz`);
+2. **Settings → Machines → Import a machine…** (also at the bottom of the environment
+   chip's menu), and pick the file. A few seconds per 100 MB;
+3. pick it like any other system: it comes first in the list, marked *imported*.
+
+The file's contents are kept in this browser (its origin private file system, so
+about the file's size) and served to the VM by the page's service worker
+([public/sw.js](public/sw.js)), so it boots, reads its disk as it needs it and saves
+its state like a system from the site, and works offline. The downloaded file can be
+deleted. A system imported under a name the site also has is the one used.
+Importing a system again replaces it; that, and **Delete**, stop its VMs in every
+project and delete their saved states (the workspaces stay). Pick enough **Memory**
+in the project's settings: the agentic images are made for 512 MB.
+
+#### Service worker
+
+The page's service worker ([public/sw.js](public/sw.js)) serves two things, from this
+page and its storage only: the imported machines' files, to the emulator, and the
+[previews](#previews) of workspace files. It caches nothing, and every other request
+goes to the network as it would without it. It starts when a machine is imported or a
+preview opened, and at each load while there are imported machines.
+**Settings → Service worker** shows its state, **Start**s, **Stop**s or **Restart**s
+it, and turns it off (**Use the service worker**; off, imported machines and previews
+don't work). It also shows how much this site keeps of what the browser allows it,
+**Keep this site's data** (asks the browser not to delete this site's data when space
+runs low: imported machines are big), and **Delete imported machines**.
+
 ### Environment variables
 
 A project's settings hold variables to set in its shells: **Add variable**, a name
@@ -674,17 +819,22 @@ only exist in the browser; the native `temu` can't save state.
 
 **Settings → Data** lists what the page keeps in this browser: the projects, the open
 chat's project's workspace (files, size and linked folders), the chats, the skills,
-the saved states (of every project and system), the providers, and the site's total
+the saved states (of every project and system), the in-browser (WebGPU) models
+downloaded, the providers, and the site's total
 browser storage. Its buttons each ask first, and are refused while an agent works:
 - **Empty <project>'s workspace** deletes everything in the open chat's project's
-  `/workspace`. Linked folders are only unlinked: the folders on your computer stay
+  `/workspace` but the chats' scratchpad folders. Linked folders are only unlinked: the folders on your computer stay
   as they are.
-- **Delete skills** deletes every imported skill.
+- **Delete skills** deletes every skill, the built-in ones included (**Restore built-in
+  skills** in Settings → Skills brings those back).
 - **Delete saved states** deletes the saved state of every system of every project.
   Running VMs carry on; a paused one boots from scratch when used again.
+- **Delete in-browser models** deletes the WebGPU models' downloaded weights (WebLLM's
+  `webllm/*` caches). A loaded model keeps running until the page reloads; using one
+  again downloads it again.
 - **Reset settings** puts the settings (tools, features, system prompt, context) and
   the layout back to their defaults and reloads. The providers, projects, workspaces,
-  skills, chats and saved states stay.
+  skills, chats and saved states stay; built-in skills you deleted come back.
 - **Delete chats** deletes every chat and opens a new one.
 - **Delete everything** does all of the above, for every project, also deletes the
   projects and the providers with their API keys, and reloads.
@@ -744,7 +894,7 @@ All the tool calls in one model message run at the same time.
 - **edit** replaces text that must match exactly once, and refuses files that aren't
   valid UTF-8.
 - **write** creates or overwrites a file, making its folders.
-- **read, edit and write of `/workspace` and `/agent/skills`** are done by the page
+- **read, edit and write of `/workspace`, `/scratchpads` and `/agent/skills`** are done by the page
   itself, on the browser's copy the guest mounts, without a trip through the VM: they
   take milliseconds instead of seconds, and work while the VM still boots. Other
   paths, and paths with `..`, go through the VM. If the guest turns out not to have
@@ -856,7 +1006,9 @@ Build's prompt). For each mode:
 **Save** keeps the changes, **Revert** drops them, **Reset to default** puts a built-in
 mode back as it ships, and **Delete mode** removes one of yours (its chats go back to
 Build). With Claude, a changed prompt makes the next request miss the prompt cache
-once. If you had edited the system prompt before modes, that edit became Build's.
+once. If you had edited the system prompt before modes, that edit became Build's. A built-in
+mode's prompt you never edited follows the page: a release that improves it gives you
+the new one, while an edited prompt stays yours.
 
 **Variables** in a prompt are filled in for each chat, at every message, and the
 built-in prompts use them: `{{VAR_MODEL_NAME}}` with the chat's model's name as its
@@ -864,7 +1016,8 @@ provider lists it (`Claude Opus 5.5`) and `{{VAR_MODEL_ID}}` with its id
 (`claude-opus-5-5`); `{{VAR_MODE}}` with the mode's name; `{{VAR_ARCH}}` and
 `{{VAR_OS_NAME}}` with the chat's environment's processor and system (`riscv64`,
 `Debian 13`; for bash.js, a line saying so; for a `?cfg=` machine, `see uname -m` and
-`Linux`). Under the editor, a list shows each variable with its value for the open
+`Linux`); `{{VAR_SCRATCHPAD_DIR}}` with the agent's own scratchpad folder
+(`/scratchpads/<chat id>`; a sub-agent's or debater's is its own). Under the editor, a list shows each variable with its value for the open
 chat; clicking one inserts it at the cursor.
 
 ### Settings
@@ -1030,8 +1183,10 @@ leaves your summarizer prompt and memory file path alone.
 
 **Write: keep things outside the window.**
 - **Scratchpad**, off by default: the `scratchpad` tool (read, write, append) keeps
-  notes per chat on the page, outside the conversation: the plan, decisions,
-  findings. Each sub-agent has its own. It is kept with the chat.
+  notes per chat outside the conversation: the plan, decisions, findings. They are
+  the file `SCRATCHPAD.md` in the chat's [scratchpad folder](#scratchpad-folders), so
+  the agent can also change them with its other tools, and go with the chat. Each
+  sub-agent has its own.
 - **Project memory file**, off by default: a file in the workspace
   (`/workspace/AGENTS.md` unless you choose another) read before each of your
   messages and put in the system prompt of every chat in the project, sub-agents'
@@ -1161,6 +1316,8 @@ invalidates saved VM states, so the next load boots from scratch.
 | IndexedDB | `tinyemu-snapshots` | The saved VM states, one per project and system |
 | IndexedDB | `tinyemu-agent-bridge`, `tinyemu-agent-bridge:<project>` | A project's VMs' tool bridge folder (scripts, nothing of yours) |
 | IndexedDB | `tinyemu-agent-chats` | The chats: project, environment, model, messages, the model's conversation, figures and log |
+| Cache Storage | `webllm/model`, `webllm/config`, `webllm/wasm` | The in-browser models' downloaded weights and code (WebLLM's) |
+| Origin private file system | `tinyemu-machines/<name>/` | The imported machines' files (kernel, disk chunks, config), served by the service worker |
 | localStorage | `tinyemu-agent-projects` | The projects: names, defaults, environment variables |
 | localStorage | `tinyemu-agent-mcp` | The MCP servers: name, URL, headers (tokens included), on or off, tools turned off |
 | localStorage | `tinyemu-agent-providers` | The providers: kind, name, URL, API key, their models, which are offered, and each model's own settings |
@@ -1170,10 +1327,13 @@ invalidates saved VM states, so the next load boots from scratch.
 | localStorage | `tinyemu-agent-settings` | Turned-off tools, features (Settings) and the thinking levels |
 | localStorage | `tinyemu-agent-modes` | The modes: their names, prompts, whether the mode menu offers them, and their tools |
 | localStorage | `tinyemu-agent-boot-history` | The last 20 VM starts' times |
+| localStorage | `tinyemu-agent-worker` | `off` when the service worker is turned off |
+| Service worker | `sw.js` | The page's service worker, while it is registered (Settings → Service worker) |
 | localStorage | `tinyemu-agent-connection`, `tinyemu-agent-vm-settings`, `tinyemu-agent-env` | From before projects: read once, into the first provider and project |
 
 **Settings → Data** deletes any of these (see [Data](#data)). **Remove** on a provider
-removes it with its key, **Delete** in the Environment tab a VM's saved state, **×** on
+removes it with its key, **Delete** in Settings → Machines an imported machine,
+**Delete** in the Environment tab a VM's saved state, **×** on
 a chat's row that chat, and **Delete project** a project with its chats and workspace.
 Deleting files in the Files panel removes them from the workspace, and **Delete** in the
 Settings → Skills a skill. Clearing this site's data in the browser removes all of it.
@@ -1182,7 +1342,25 @@ Settings → Skills a skill. Clearing this site's data in the browser removes al
 
 - **The environment is the sandbox.** The tools aren't confined to a folder, because
   the whole guest is the agent's to use. The guest has no network device. bash.js sees
-  only the project's workspace, the skills and its own `/tmp`, and runs no programs.
+  only the project's workspace, the skills and its own `/tmp`, and runs no programs
+  but Python, which runs in a worker started from a `data:` URL: its origin is opaque,
+  so the model's Python can't read this site's IndexedDB or storage (other projects,
+  chats), though it can make requests. Chrome before 150 gives such a worker the
+  page's origin, so there `python` refuses to run and says why.
+- **The service worker** ([public/sw.js](public/sw.js)) answers only requests for
+  `machines/<name>/<file>` (plain names), from the imported machines' folder, and for
+  `preview/<token>/<path>`, which it asks the page for; it lets every other request
+  through untouched and caches nothing. The page registers it the first time a machine
+  is imported or a preview opened, or at load when there are imported machines; Settings
+  → Service worker turns it off.
+- **Previews of workspace files run sealed off.** Each one is served with a CSP
+  `sandbox` (no `allow-same-origin`; the service worker refuses an answer without
+  it), so its origin is opaque: its scripts can't read this site's storage, keys or
+  chats, nor call the page. A preview's token names one project's workspace and is
+  known only to the tab that made it, so a preview can't reach another project's files.
+  A previewed HTML page can use the network.
+- **Several tabs:** a project is written by one tab at a time (Web Locks), so two tabs
+  can't overwrite each other's workspace or chats.
 - **Projects are separate workspaces, not separate trust zones:** every chat's agent
   reads the same skills, and the page holds every project's files.
 - **Nothing from the guest or the model runs in the page.** Their text, file names and
@@ -1192,8 +1370,8 @@ Settings → Skills a skill. Clearing this site's data in the browser removes al
   with the provider in this browser's localStorage, until you **Remove** it in
   Settings → Models. Anyone who can run script in this page or read this browser's
   storage could read them, so use keys you can revoke. The built site has a Content
-  Security Policy: scripts come only from the site and the two CDNs the Claude SDK
-  and WebLLM load from. Requests may go to any http(s) address, since models, MCP
+  Security Policy: scripts come only from the site and the CDNs the Claude SDK,
+  WebLLM and Pyodide load from. Requests may go to any http(s) address, since models, MCP
   servers and local servers are yours to choose. `window.agentDemo`, which hands
   out the tools and the chats, exists only in the dev server.
 - **Text the model reads in the VM** can steer what it does next, but only within the
@@ -1253,7 +1431,34 @@ node tests/projects.test.mjs
 node tests/providers.test.mjs
 node tests/modes.test.mjs
 node tests/mcp.test.mjs
+node tests/python.test.mjs
+node tests/machines.test.mjs
+node tests/preview.test.mjs
 ```
+
+`tests/preview.test.mjs` (7 tests) covers previews: which files have one, the headers
+that sandbox every kind (never `allow-same-origin`; no script for Markdown), references
+resolved within the workspace and nothing else, CSS `url()` and `@import` rewriting,
+the Markdown page, the service worker's checks; and a volume host another tab owns:
+writes refused, nothing saved, read again on demand. Building the documents, previews
+in the panel and in a tab of their own (scripts sealed off, storage refused), and
+several tabs (read-only, live chats, handing a project over, taking it back when the
+owning tab closed, the busy case) were tried in Chrome.
+
+`tests/machines.test.mjs` (6 tests) covers imported machines with a stand-in for the
+origin private file system: reading tar archives (ustar, pax, damaged ones), what a
+config and a file name say, importing, replacing, listing and deleting a machine,
+refusing a file that isn't one without touching what was there, clearing an import
+that didn't finish but not one in progress, and that the service worker looks in the
+same folder. Importing, booting through the service worker, saving and resuming
+across a reload were tried in Chrome, on the dev server and the built site.
+
+`tests/python.test.mjs` (7 tests) covers Python in bash.js with a fake runtime in
+place of Pyodide's worker: its command line, its runs as bash.js commands (pipes,
+exit status, here-documents), files copied to it only when they changed and back
+byte for byte, `/tmp` and `/scratchpads`, and ending or cancelling a run. Pyodide
+itself was tried in Chrome: each of the packages, tracebacks, a module edited
+between runs, and a runaway loop timed out.
 
 `tests/modes.test.mjs` (5 tests) covers the modes (the built-in ones, yours, the prompt
 from before modes), each mode's choice of tools through the tools layer, and the
@@ -1278,7 +1483,7 @@ page kept before, saving, storage keys, environment keys, each project's linked
 folders), providers (the old saved connection, the offered models), handing a volume
 to a VM and back, a bash.js environment running every tool on a project's workspace
 (glob and grep included) with a shell per chat, and pausing an idle VM.
-`tests/tools.test.mjs`'s 115 tests cover:
+`tests/tools.test.mjs`'s 137 tests cover:
 - the tools' real shell scripts, run with a local `sh` (Git Bash works on Windows)
   against a temp folder;
 - the agent loop: parallel calls, call order, Stop, and waiting for a booting VM;
@@ -1286,6 +1491,11 @@ to a VM and back, a bash.js environment running every tool on a project's worksp
 - the OpenAI-compatible provider and model listing, against a fake `fetch`;
 - skills: `SKILL.md` parsing, `@id` expansion, grouping imported folders, the
   `skill` tool, turning a skill off, and handing a changed tool list to the provider;
+  built-in skills: bundling `skills/`, installing them, a release updating unedited
+  copies and leaving edited, deleted and same-named ones alone, Reset, and that each
+  one is well formed (frontmatter, the scripts its instructions name, SPDX, LF). Their
+  Python was run in Pyodide in Chrome: making, reading and editing a document, a
+  workbook and a deck, the formula checker, the PDF writer, forms, AES;
 - delegate's sub-agents (no ask_user for them, only their final report, asking again
   for a report cut off at the output limit, the view the page draws them with),
   turning tools off, token usage reporting, and the thinking level sent to
@@ -1353,14 +1563,19 @@ They don't boot a VM or call a real model.
 | [js/Agent.js](js/Agent.js) | The agent loop, the system prompts, the provider interface, delegate's sub-agents and when to compact |
 | [js/debate.js](js/debate.js) | The debate tool: agents taking turns, what each is told, when they agree, its saved state |
 | [js/distros.js](js/distros.js) | Where the systems and the engine come from, and the config the page boots a system with |
+| [js/machineImport.js](js/machineImport.js), [public/sw.js](public/sw.js) | Imported machines: reading a release's `.tar` into this browser, and the service worker that serves them to the engine and serves previews |
+| [js/preview.js](js/preview.js), [src/app/preview.js](src/app/preview.js) | Previews of workspace files: their sandboxing headers and paths, and the documents the page builds |
+| [src/app/tabs.js](src/app/tabs.js) | The page in several tabs: which tab owns each project, handing one over |
 | [js/compaction.js](js/compaction.js) | Compaction: the summary prompt, the transcript, overflow errors |
 | [js/pause.js](js/pause.js) | Noticing when the browser paused the page, for timeouts |
 | [js/keepAwake.js](js/keepAwake.js) | The wake lock and the quiet tone that keep the page running during a turn |
 | [js/bashjs.js](js/bashjs.js) | Bash in bash.js, on a project's volumes: the bash.js environment |
+| [js/python.js](js/python.js), [js/pyodideWorker.js](js/pyodideWorker.js) | Python in bash.js: the command, the copy of the files, and Pyodide's worker |
 | [js/figures.js](js/figures.js) | What the Context and usage panels show, worked out from the agent and the chat |
 | [js/tools.js](js/tools.js) | The tools, run as shell scripts in the guest (and `skill`, `ask_user`, the to-do tools), and each view's choice of tools |
 | [js/modes.js](js/modes.js) | The modes: the built-in ones and their prompts, the store, each mode's choice of tools |
-| [js/skills.js](js/skills.js) | Skills: the library, `SKILL.md` parsing, `@id` expansion, the `skill` tool |
+| [js/skills.js](js/skills.js) | Skills: the library, `SKILL.md` parsing, `@id` expansion, the `skill` tool, installing the built-in ones |
+| [skills/](skills/), [src/app/builtinSkills.js](src/app/builtinSkills.js) | The built-in skills (docx, xlsx, pptx, pdf; `_shared/` holds files several use), and bundling and installing them |
 | [js/GuestBridge.js](js/GuestBridge.js) | The bridge to the guest: bootstrap, `agentd`, jobs |
 | [js/chats.js](js/chats.js) | The chats' store and record shape |
 | [js/zip.js](js/zip.js) | Folder downloads as .zip |
@@ -1373,6 +1588,9 @@ They don't boot a VM or call a real model.
 | [tests/projects.test.mjs](tests/projects.test.mjs) | The tests of projects, providers, volumes and environments |
 | [tests/modes.test.mjs](tests/modes.test.mjs) | The tests of the modes and the to-do tools |
 | [tests/providers.test.mjs](tests/providers.test.mjs) | The tests of the provider presets and of each API's differences |
+| [tests/python.test.mjs](tests/python.test.mjs) | The tests of Python in bash.js |
+| [tests/machines.test.mjs](tests/machines.test.mjs) | The tests of imported machines |
+| [tests/preview.test.mjs](tests/preview.test.mjs) | The tests of previews and of a read-only volume host |
 | [tests/mcp.test.mjs](tests/mcp.test.mjs), [tests/fixtures/mcpServer.mjs](tests/fixtures/mcpServer.mjs) | The MCP tests, and the small server they (and you) can run |
 
 The VM runtime it builds on (`VMManager`, snapshots, volumes) is jsLab, in

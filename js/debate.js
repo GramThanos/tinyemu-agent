@@ -36,6 +36,7 @@ import {
 import {
     ASK_TOOL, BASH_TOOL, DEBATE_MAX_AGENTS, DEBATE_MIN_AGENTS, DEBATE_TOOL, EDIT_TOOL, END_DEBATE_DEF, ToolError, WRITE_TOOL,
 } from './tools.js';
+import { SCRATCHPADS } from './GuestBridge.js';
 
 /** Rounds a debate may take, unless Settings say otherwise (a round: every agent speaks once). */
 export const DEBATE_MAX_ROUNDS = 6;
@@ -44,6 +45,7 @@ const STATEMENT_MAX = 20000;
 const NAME = /^[\p{L}\p{N} _.'-]{1,40}$/u;
 
 const valueOf = (v) => (typeof v === 'function' ? v() : v);
+const isScratch = (p) => p === SCRATCHPADS || p.startsWith(`${SCRATCHPADS}/`);
 const sleep = (ms, signal) => new Promise((resolve) => {
     const t = setTimeout(resolve, ms);
     signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
@@ -162,7 +164,7 @@ export function debateReport(d) {
 
 /**
  * The debate tool's runner, for createTools({ debate }). Options as createDelegate's
- * (Agent.js; `tools` when the caller passes none), and: `system(ctx)` the debaters' prompt before their part (the
+ * (Agent.js; `tools` when the caller passes none), and: `system(ctx, meta)` a debater's prompt before its part (the
  * debater mode's), `maxRounds` the most rounds a debate may take (a number or a
  * function), `running` the places it shares with sub-agents, `save(state, ctx)`
  * gets the debate's state (plain JSON) before and after every turn, and null at
@@ -220,9 +222,15 @@ export function createDebate({
         try {
             // The caller's tools, in each debater's own shell; never ask_user or another debate.
             const base = callerTools.without(ASK_TOOL, DEBATE_TOOL);
-            const baseSystem = valueOf(typeof system === 'function' ? system(ctx) : system) || '';
             const make = (i) => {
                 const a = d.agents[i];
+                // The view first: its `meta` (the page's chat for it) goes to the prompt.
+                const v = view?.({
+                    index: i, name: a.name, role: a.role, description: d.description, parent: meta ?? null,
+                    callId: callId ?? null, shell: a.shell, resume: a.view ?? null,
+                }) || {};
+                if (v.state !== undefined) a.view = v.state;
+                const baseSystem = valueOf(typeof system === 'function' ? system(ctx, v.meta ?? null) : system) || '';
                 const prompt = debaterPrompt(baseSystem, d.agents, i);
                 const inShell = base.forShell(a.shell);
                 const policied = toolsFor ? toolsFor(inShell, ctx) : inShell;
@@ -245,18 +253,14 @@ export function createDebate({
                 }
                 if (!given && !provider?.fork) throw new Error('This model connection cannot start a debate.');
                 const p = given ?? provider.fork({ system: prompt, tools: tools.defs });
-                const v = view?.({
-                    index: i, name: a.name, role: a.role, description: d.description, prompt, parent: meta ?? null,
-                    callId: callId ?? null, shell: a.shell, resume: a.view ?? null,
-                }) || {};
-                if (v.state !== undefined) a.view = v.state;
                 const own = {
                     stepStart() { if (me.report.trim()) me.earlier = me.report; me.report = ''; if (!lineStart) out('\n'); },
                     text(t) { me.report += t; out(t); },
                     toolStart(call) { line(`▸ ${call.name} ${toolArg(call)}`); },
                     toolEnd(call, result, stats) {
                         if (result.isError) line(`  ✗ ${call.name}: ${result.content.split('\n')[0].slice(0, 200)}`);
-                        const changed = (path) => { if (!me.turn.files.includes(path)) me.turn.files.push(path); };
+                        // A debater's own scratchpad folder is its own: writing there changes nothing the others see.
+                        const changed = (path) => { if (!isScratch(path) && !me.turn.files.includes(path)) me.turn.files.push(path); };
                         if (!me.turn) { /* between turns: nothing to tell */ } else if (call.name === BASH_TOOL) {
                             me.turn.commands++;
                             // bash.js says what a command wrote, even one that failed; the VM can't.

@@ -12,7 +12,7 @@ import { engineUrls, SnapshotStore, snapshotFingerprint, VMManager } from '../..
 // which a bundle doesn't keep: the build makes the worker a chunk of its own, and
 // the manager is given its URL.
 import vmWorkerUrl from '../../deps/jsLab/lib/vm/vm-worker.js?worker&url';
-import { WORKSPACE, WORKSPACE_VOLUME } from '../../js/GuestBridge.js';
+import { SCRATCHPADS, SCRATCHPADS_IN, scratchpadDir, WORKSPACE, WORKSPACE_VOLUME } from '../../js/GuestBridge.js';
 import { IdbLinkStore, LinkedFolders } from '../../js/LinkedFolders.js';
 import { SCRATCHPAD_TOOL, shQuote } from '../../js/tools.js';
 import { memoryPrompt } from '../../js/context.js';
@@ -24,7 +24,9 @@ import { EnvironmentPool } from '../../js/environments.js';
 import { emit } from './store.js';
 import { mainChatOf, params, readJSON, S } from './state.js';
 import { settings } from './settings.js';
-import { DEFAULT_DISTRO, distroInfo, engineRelease, recordBoot, vmOptions } from './machines.js';
+import { DEFAULT_DISTRO, distroInfo, engineRelease, isImportedConfig, recordBoot, vmOptions } from './machines.js';
+import { serveMachines } from './worker.js';
+import { owns } from './tabs.js';
 import { pickName, pickOf } from './models.js';
 import { mcpTools } from './mcpServers.js';
 import { addMessage } from './sessions.js';
@@ -75,9 +77,13 @@ const memoryLinks = { rows: new Map(), async all() { return [...this.rows.values
 export function rt(p) {
     let r = runtimes.get(p.id);
     if (r) return r;
-    const volumes = new VolumeHost([{ name: WORKSPACE_VOLUME, storageKey: workspaceKey(p.id) }]);
+    // Read-only while another tab of the page owns the project (src/app/tabs.js).
+    const volumes = new VolumeHost([{ name: WORKSPACE_VOLUME, storageKey: workspaceKey(p.id) }], { readOnly: () => !owns(p.id) });
     const links = new LinkedFolders({ volume: WORKSPACE_VOLUME, root: WORKSPACE, store: new ProjectLinkStore(linkStore || memoryLinks, p.id) });
     links.setVM(volumes);
+    // A sync from a stale copy of the workspace could undo, on the disk, what the owning tab did.
+    const sync = links.sync.bind(links);
+    links.sync = (...a) => (owns(p.id) ? sync(...a) : Promise.resolve());
     r = { volumes, links };
     runtimes.set(p.id, r);
     const open = () => projectOf(S.chat)?.id === p.id;
@@ -104,6 +110,12 @@ export const pool = new EnvironmentPool({
         return (vmManager ||= new VMManager({ network: { subnet: '10.0.2.0/24' }, engine: engineRelease(), urls: { workerUrl: vmWorkerUrl } }));
     },
     snapshots: SnapshotStore,
+    // An imported machine's files exist only through the service worker: it must
+    // control the page before the fingerprint or the engine asks for them.
+    prepare: async (opts, env) => {
+        if (env && !owns(env.project.id)) throw new Error(`${env.project.name} is open in another tab of this page, which runs its machines`);
+        if (isImportedConfig(opts.configUrl)) await serveMachines();
+    },
     fingerprint: (opts) => (params.has('nosnapshot') ? Promise.resolve(null) : snapshotFingerprint({
         wasmUrl: engineUrls(engineRelease()).wasmBinUrl,
         configUrl: opts.configUrl,
@@ -175,7 +187,7 @@ export function promptVars(c = S.chat) {
     if (c) {
         vars.MODE = modeOf(c)?.name || '';
         const key = envKeyOf(c);
-        if (key === 'bashjs') Object.assign(vars, { ARCH: 'bash.js (JavaScript, in the browser)', OS_NAME: 'bash.js: bash and its built-in utilities, no VM' });
+        if (key === 'bashjs') Object.assign(vars, { ARCH: 'bash.js (JavaScript, in the browser)', OS_NAME: 'bash.js: bash, its built-in utilities and Python (Pyodide), no VM' });
         else if (key === 'vm:custom') Object.assign(vars, { ARCH: 'see uname -m', OS_NAME: 'Linux' });
         else {
             const d = distroInfo(key.slice(3));
@@ -183,8 +195,37 @@ export function promptVars(c = S.chat) {
         }
         const pick = pickOf(c);
         if (pick) Object.assign(vars, { MODEL_NAME: pickName(pick), MODEL_ID: pick.model });
+        vars.SCRATCHPAD_DIR = scratchpadDir(c.id);
     }
     return vars;
+}
+
+/* ---- each chat's scratchpad folder ----------------------------------------------
+ * /scratchpads/<chat id>, for the chat's agent alone (by convention: the guest
+ * can't tell agents apart). It lives in the project's workspace volume, under
+ * /.scratchpads (js/GuestBridge.js), so it is made, read and deleted through the
+ * project's volume host whether or not a VM holds the volume. Sub-agents and
+ * debaters have chats, so folders, of their own. The scratchpad tool keeps its
+ * notes in it, as SCRATCHPAD_FILE. */
+export const SCRATCHPAD_FILE = 'SCRATCHPAD.md';
+const scratchIn = (c, name = '') => `${SCRATCHPADS_IN}/${c.id}${name ? `/${name}` : ''}`;
+/** Make a chat's folder (a no-op when it is there): at its start and before each
+ * message, so one deleted meanwhile comes back. */
+export async function ensureScratchpad(c) {
+    if (!c) return;
+    await rt(projectOf(c)).volumes.volumeMkdir(WORKSPACE_VOLUME, scratchIn(c)).catch(() => {});
+}
+/** Delete a chat's folder and everything in it. */
+export async function removeScratchpad(c) {
+    await rt(projectOf(c)).volumes.volumeDelete(WORKSPACE_VOLUME, scratchIn(c)).catch(() => {});
+}
+/** The scratchpad tool's notes, from the file: a string, or null when there is none. */
+export async function readScratchpadFile(c) {
+    const bytes = await rt(projectOf(c)).volumes.volumeGetFile(WORKSPACE_VOLUME, scratchIn(c, SCRATCHPAD_FILE));
+    return bytes ? new TextDecoder().decode(bytes) : null;
+}
+export async function writeScratchpadFile(c, text) {
+    await rt(projectOf(c)).volumes.volumePutFile(WORKSPACE_VOLUME, scratchIn(c, SCRATCHPAD_FILE), new TextEncoder().encode(text));
 }
 /* ---- the project's memory file (Settings → Context Engineering) ------------------
  * Read from the workspace before each message the user sends, through the
@@ -217,10 +258,12 @@ export const memoryOf = (p) => memories.get(p?.id) || null;
 
 /* The system prompt a chat uses: its mode's, placeholders filled in, and the project's memory. */
 export const currentSystem = (c = S.chat) => renderPrompt(modeOf(c)?.prompt || '', promptVars(c)) + memoryPart(c);
-/* A sub-agent's: the sub-agent mode's, with the delegating chat's machine and model. */
-export const subSystem = (c) => renderPrompt(subMode()?.prompt || '', { ...promptVars(c), MODE: subMode()?.name || 'Sub-agent' }) + memoryPart(c);
+/* A sub-agent's: the sub-agent mode's, with the delegating chat's machine and model,
+ * and its own chat's scratchpad folder (`own`, its chat's id). */
+const ownVars = (c, own) => ({ ...promptVars(c), ...(own ? { SCRATCHPAD_DIR: scratchpadDir(own) } : {}) });
+export const subSystem = (c, own = null) => renderPrompt(subMode()?.prompt || '', { ...ownVars(c, own), MODE: subMode()?.name || 'Sub-agent' }) + memoryPart(c);
 /* A debater's, before its own part (js/debate.js debaterPrompt): the debater mode's, likewise. */
-export const debaterSystem = (c) => renderPrompt(debaterMode()?.prompt || '', { ...promptVars(c), MODE: debaterMode()?.name || 'Debater' }) + memoryPart(c);
+export const debaterSystem = (c, own = null) => renderPrompt(debaterMode()?.prompt || '', { ...ownVars(c, own), MODE: debaterMode()?.name || 'Debater' }) + memoryPart(c);
 
 /* New login shells in the guest (the console's `sh -l`, `su -`) get the project's
  * variables from /etc/profile.d. Best effort: a guest without it just doesn't. */
@@ -235,4 +278,4 @@ export async function writeGuestEnv(env) {
     try { await env.bridge?.exec({ script, inputs: { profile }, timeoutMs: 15000 }); } catch { /* not there yet, or no /etc */ }
 }
 
-export { WORKSPACE, WORKSPACE_VOLUME };
+export { SCRATCHPADS, SCRATCHPADS_IN, scratchpadDir, WORKSPACE, WORKSPACE_VOLUME };

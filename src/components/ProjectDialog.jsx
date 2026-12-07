@@ -35,7 +35,7 @@ function Form({ p }) {
     const [rows, setRows] = useState(() => (p ? p.envVars : []).map(([k, v]) => ({ id: ++rowSeq, k, v })));
     const check = checkEnvRows(rows.map((r) => [r.k, r.v]));
 
-    const envs = [['bashjs', 'bash.js (in the page, no VM)'], ...machineChoices().map((d) => [`vm:${d.name}`, `${d.label || d.name} · ${d.arch}`])];
+    const envs = [['bashjs', 'bash.js (in the page, no VM)'], ...machineChoices().map((d) => [`vm:${d.name}`, `${d.label || d.name} · ${d.arch}${d.imported ? ' · imported' : ''}`])];
     if (start.kind === 'vm' && !envs.some(([k]) => k === `vm:${start.distro}`)) envs.push([`vm:${start.distro}`, start.distro]);
     const isVM = env !== 'bashjs';
     const setRow = (id, patch) => setRows((list) => list.map((r) => (r.id === id ? { ...r, ...patch } : r)));

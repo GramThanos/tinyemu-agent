@@ -23,6 +23,7 @@ import {
 } from '../js/figures.js';
 import { parseHealth } from '../js/GuestBridge.js';
 import { createJsBash } from '../js/bashjs.js';
+import { MOUNTS as ENV_MOUNTS, onMount } from '../js/environments.js';
 import { parseToolCalls, stripThinking, VisibleTextFilter } from '../js/providers/toolProtocol.js';
 import { WebLLMProvider } from '../js/providers/webllm.js';
 import { apiError, listOpenAIModels, mergeCall, OpenAICompatProvider, openAIUsage } from '../js/providers/openai.js';
@@ -33,7 +34,8 @@ import { DEBATE_TOOL, DELEGATE_TOOL, END_DEBATE_TOOL, TODO_READ, TODO_WRITE } fr
 import { createDebate, debateInput } from '../js/debate.js';
 import { LinkedFolders } from '../js/LinkedFolders.js';
 import {
-    expandSkillMentions, groupSkillFiles, parseFrontmatter, parseSkillFile, SkillLibrary, SKILL_TOOL, SKILLS_VOLUME,
+    bundleBuiltins, expandSkillMentions, groupSkillFiles, parseFrontmatter, parseSkillFile, SkillLibrary, skillHash,
+    SKILL_TOOL, SKILLS_VOLUME,
 } from '../js/skills.js';
 import { Fs9pStore } from '../deps/jsLab/lib/volumes/Fs9pStore.js';
 import { agentConfig, distroLabel, parseManifest } from '../js/distros.js';
@@ -737,6 +739,93 @@ await test('SkillLibrary refuses to import before the VM runs', async () => {
     const r = await new SkillLibrary().import([{ rel: 's/SKILL.md', file: fakeFile('x') }]);
     assert.deepEqual(r.imported, []);
     assert.match(r.problems[0], /still starting/);
+});
+
+await test('bundleBuiltins groups skill files and shares _shared ones', () => {
+    const b = bundleBuiltins({
+        '/skills/a/SKILL.md': 'A', '/skills/a/scripts/x.py': 'x',
+        '/skills/b/SKILL.md': 'B',
+        '/skills/notaskill/readme.txt': 'r',
+        '/skills/_shared/common.py': 'c', '/skills/_shared/unused.py': 'u',
+    }, { 'common.py': ['a', 'b', 'missing'] });
+    assert.deepEqual(b.map((s) => [s.id, s.files.map((f) => f.path).sort()]), [
+        ['a', ['SKILL.md', 'scripts/common.py', 'scripts/x.py']],
+        ['b', ['SKILL.md', 'scripts/common.py']],
+    ]);
+    // The hash ignores order and sees any change.
+    const files = [{ path: 'SKILL.md', text: 'A' }, { path: 'x', text: 'y' }];
+    assert.equal(skillHash(files), skillHash([...files].reverse()));
+    assert.notEqual(skillHash(files), skillHash([{ path: 'SKILL.md', text: 'A' }, { path: 'x', text: 'z' }]));
+});
+
+await test('installBuiltins writes, updates unedited copies, keeps edits and deletions', async () => {
+    const vm = fakeVM();
+    const lib = new SkillLibrary();
+    lib.setVM(vm);
+    const v1 = bundleBuiltins({ '/skills/doc/SKILL.md': '---\ndescription: Docs.\n---\nv1', '/skills/doc/s.py': 'one',
+        '/skills/pdf/SKILL.md': 'pdf v1', '/skills/mine/SKILL.md': 'page copy' });
+    vm.put('/mine/SKILL.md', 'the user\'s own skill');
+    const state = { removed: [], installed: {} };
+    let r = await lib.installBuiltins(v1, state);
+    assert.deepEqual(r, { written: ['doc', 'pdf'], kept: ['mine'] });
+    assert.deepEqual(lib.list().map((s) => s.id), ['doc', 'mine', 'pdf']);
+    assert.equal(lib.isBuiltin('doc'), true);
+    assert.equal(new TextDecoder().decode(vm.store.getFile('/mine/SKILL.md')), 'the user\'s own skill');
+    assert.equal(await lib.builtinEdited('doc'), false);
+
+    // A new release: the unedited copy is replaced, the edited one kept, the deleted one stays gone.
+    vm.put('/pdf/SKILL.md', 'pdf v1, edited');
+    await lib.remove('doc');
+    state.removed.push('doc');
+    const v2 = bundleBuiltins({ '/skills/doc/SKILL.md': 'v2', '/skills/pdf/SKILL.md': 'pdf v2', '/skills/new/SKILL.md': 'n' });
+    r = await lib.installBuiltins(v2, state);
+    assert.deepEqual(r, { written: ['new'], kept: ['pdf'] });
+    assert.deepEqual(lib.list().map((s) => s.id), ['mine', 'new', 'pdf']);
+    assert.equal(await lib.builtinEdited('pdf'), true);
+
+    // Reset puts this release's copy back, deleted or edited.
+    await lib.resetBuiltin('doc', state);
+    await lib.resetBuiltin('pdf', state);
+    assert.deepEqual(state.removed, []);
+    assert.equal(new TextDecoder().decode(vm.store.getFile('/doc/SKILL.md')), 'v2');
+    assert.equal(new TextDecoder().decode(vm.store.getFile('/pdf/SKILL.md')), 'pdf v2');
+    assert.equal(vm.store.getFile('/doc/s.py'), null);   // a file the release dropped goes
+    await assert.rejects(lib.resetBuiltin('mine', state), /not a built-in/);
+
+    // A later release over unedited copies updates them all.
+    const v3 = bundleBuiltins({ '/skills/doc/SKILL.md': 'v3', '/skills/pdf/SKILL.md': 'pdf v3', '/skills/new/SKILL.md': 'n' });
+    assert.deepEqual((await lib.installBuiltins(v3, state)).written, ['doc', 'pdf']);
+});
+
+await test('the built-in skills in skills/ are well formed', async () => {
+    const { readdirSync, readFileSync, statSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const root = new URL('../skills/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+    const sources = {};
+    const walk = (dir) => {
+        for (const name of readdirSync(dir)) {
+            const p = join(dir, name);
+            if (statSync(p).isDirectory()) walk(p);
+            else sources[p.replace(/\\/g, '/')] = readFileSync(p, 'utf8');
+        }
+    };
+    walk(root);
+    const built = bundleBuiltins(sources, { 'ooxml.py': ['docx', 'xlsx', 'pptx'] });
+    assert.deepEqual(built.map((b) => b.id), ['docx', 'pdf', 'pptx', 'xlsx']);
+    for (const b of built) {
+        const { meta, body } = parseSkillFile(b.files.find((f) => f.path === 'SKILL.md').text);
+        assert.equal(meta.name, b.id);
+        assert.ok(meta.description && meta.description.length < 1024, `${b.id}: a description under 1024 characters`);
+        // Every script the instructions name is in the skill.
+        for (const m of body.matchAll(/scripts\/([\w.]+\.py)/g)) {
+            assert.ok(b.files.some((f) => f.path === `scripts/${m[1]}`), `${b.id} names scripts/${m[1]}`);
+        }
+        for (const f of b.files.filter((x) => x.path.endsWith('.py'))) {
+            assert.match(f.text, /^# SPDX-License-Identifier: GPL-3\.0-or-later\n/, `${b.id}/${f.path} SPDX`);
+            assert.equal(f.text.includes('\r'), false, `${b.id}/${f.path} LF`);
+        }
+    }
+    assert.ok(built.find((b) => b.id === 'docx').files.some((f) => f.path === 'scripts/ooxml.py'));
 });
 
 await test('Agent hands the provider a new tool list when the skills change', async () => {
@@ -2433,6 +2522,24 @@ function volumeVM() {
 }
 const MOUNTS = [['/workspace', 'workspace'], ['/agent/skills', 'skills']];
 
+await test('a mount may be a folder of a volume: /scratchpads is /.scratchpads of the workspace', async () => {
+    assert.deepEqual(onMount('/scratchpads/c1/x.txt'), { volume: 'workspace', path: '/.scratchpads/c1/x.txt' });
+    assert.deepEqual(onMount('/scratchpads'), { volume: 'workspace', path: '/.scratchpads' });
+    assert.deepEqual(onMount('/workspace/a'), { volume: 'workspace', path: '/a' });
+    assert.deepEqual(onMount('/agent/skills'), { volume: 'skills', path: '/' });
+    assert.equal(onMount('/scratchpadsx/a'), null);
+    const vm = volumeVM();
+    vm.stores.workspace._mkdirp('/.scratchpads/c1');
+    const js = createJsBash({ vm: () => vm, mounts: ENV_MOUNTS });
+    const run = (command) => js.run({ command, shell: 'main', cwd: '/scratchpads/c1', timeoutMs: 20000 });
+    let r = await run('echo hi > notes.txt && cat /scratchpads/c1/notes.txt && ls /');
+    assert.equal(r.rc, 0, r.out);
+    assert.equal(r.out, 'hi\nagent\nscratchpads\ntmp\nworkspace\n');
+    assert.equal(new TextDecoder().decode(vm.stores.workspace.getFile('/.scratchpads/c1/notes.txt')), 'hi\n');
+    r = await run('ls -a /workspace');
+    assert.match(r.out, /\.scratchpads/);
+});
+
 await test('bash.js runs commands on the page\'s volumes, with /tmp in memory', async () => {
     const vm = volumeVM();
     const js = createJsBash({ vm: () => vm, mounts: MOUNTS });
@@ -2456,17 +2563,20 @@ await test('bash.js runs commands on the page\'s volumes, with /tmp in memory', 
     // Outside the volumes nothing exists, and no other program runs.
     r = await run('cat /etc/os-release');
     assert.notEqual(r.rc, 0);
-    r = await run('python3 -V');
+    r = await run('gcc --version');   // python runs (tests/python.test.mjs)
     assert.equal(r.rc, 127);
     assert.match(r.out, /command not found/);
     // The user's environment variables reach it.
     r = await run('echo $GREETING', { env: { GREETING: 'hello' } });
     assert.equal(r.out, 'hello\n');
-    // An endless loop ends at bash.js's own guard (it runs on microtasks, so no
-    // timer fires meanwhile) and fails.
-    r = await run('while true; do :; done');
-    assert.notEqual(r.rc, 0);
-    assert.equal(r.timedOut, false);
+    // An endless loop yields to the event loop, so the timeout fires, and it ends
+    // there: the shell's next call runs at once.
+    const t0 = Date.now();
+    r = await run('while true; do :; done', { timeoutMs: 300 });
+    assert.equal(r.timedOut, true);
+    r = await run('echo after');
+    assert.equal(r.out, 'after\n');
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
     // A stop answers at once.
     const ctl = new AbortController();
     ctl.abort();
@@ -2685,6 +2795,30 @@ const debateCall = {
     agents: [{ name: 'Fixer', role: 'fix it' }, { name: 'Reviewer', role: 'review it' }],
 };
 let debateSaves = [];
+
+await test('a sub-agent\'s and a debater\'s prompt get their own view\'s meta (their scratchpad folder)', async () => {
+    let delegate, debate;
+    const t = createTools(new LocalBridge(work), { cwd: rootSh, delegate: (i, c) => delegate(i, c), debate: (i, c) => debate(i, c), ask: async () => ({}) });
+    let n = 0;
+    const view = () => ({ meta: { chatId: `c${++n}` } });
+    const system = (ctx, meta) => `folder /scratchpads/${meta?.chatId}`;
+    delegate = createDelegate({ tools: t.without(DELEGATE_TOOL), system, view });
+    const sub = forkable([], [[{ stop: 'end', text: 'r1' }]]);
+    await t.run('delegate', { description: 'a', prompt: 'p' }, { provider: sub });
+    assert.equal(sub.forks[0].system, 'folder /scratchpads/c1');
+    debate = createDebate({ system, view });
+    const agree = (id) => [
+        { stop: 'tool_use', toolCalls: [{ id, name: 'end_debate', input: { verdict: 'ok' } }] },
+        { stop: 'end', text: 'Agreed.' },
+    ];
+    const provider = forkable([
+        { stop: 'tool_use', toolCalls: [{ id: 'd', name: 'debate', input: debateCall }] },
+        { stop: 'end' },
+    ], [agree('e1'), agree('e2')]);
+    await new Agent({ provider, tools: t }).send('go');
+    assert.match(provider.forks[0].system, /^folder \/scratchpads\/c2\n/);
+    assert.match(provider.forks[1].system, /^folder \/scratchpads\/c3\n/);
+});
 
 await test('a debate: agents take turns, see only statements and changed files, and end once all agree', async () => {
     let debate;

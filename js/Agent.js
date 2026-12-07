@@ -280,16 +280,18 @@ export function createDelegate({
             let n = ++count;
             if (!resume) while (taken.has(`sub-agent-${n}`)) n = ++count;
             const name = resume?.name ?? `sub-agent ${n}`;
-            // The caller's ctx, so the prompt can be the delegating chat's (its machine, its model).
-            const subSystem = typeof system === 'function' ? system(ctx) : system;
             const shell = resume?.shell ?? `sub-agent-${n}`;
+            // The view first: its `meta` (the page's chat for it) goes to the prompt.
+            v = view?.({
+                name, description, prompt, parent: meta ?? null, callId: callId ?? null, shell, resume: resume?.view ?? null,
+            }) || {};
+            // The caller's ctx, so the prompt can be the delegating chat's (its machine, its
+            // model), and the sub-agent's own meta (its scratchpad folder).
+            const subSystem = typeof system === 'function' ? system(ctx, v.meta ?? null) : system;
             const inShell = base.forShell ? base.forShell(shell) : base;
             // The page's choice of tools for sub-agents (their mode's); never ask_user.
             const subTools = toolsFor ? toolsFor(inShell, ctx) : inShell;
             const subProvider = resume?.provider ?? provider.fork({ system: subSystem, tools: subTools.defs });
-            v = view?.({
-                name, description, prompt, parent: meta ?? null, callId: callId ?? null, shell, resume: resume?.view ?? null,
-            }) || {};
             let report = '';   // the text of the latest step: after its last tool call, the report
             let earlier = '';  // the last step's text that wasn't empty, if asking for a report fails
             const own = {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * files.js — the Files tab's model: one of the JS volumes (the open chat's
- * project's /workspace) as folders to open, text files to preview, downloads
+ * project's /workspace, or the open chat's scratchpad folder in it) as folders to open, text files to preview, downloads
  * (folders as .zip), uploads of files and folders, deletes (a linked folder is
  * unlinked instead), and linking folders from the computer. components/FilesPane
  * draws it.
@@ -19,8 +19,10 @@ import { makeZip } from '../../js/zip.js';
 import { emit } from './store.js';
 import { asText, formatSize, S, saveBlob } from './state.js';
 import { addMessage } from './sessions.js';
-import { projectOf, rt, WORKSPACE, WORKSPACE_VOLUME } from './world.js';
+import { projectOf, rt, SCRATCHPADS_IN, scratchpadDir, WORKSPACE, WORKSPACE_VOLUME } from './world.js';
 import { choose } from './dialogs.js';
+import { previewKind } from '../../js/preview.js';
+import { previewReady, previewUrl } from './preview.js';
 
 const PREVIEW_MAX = 2 * 1024 * 1024;
 export const join = (dir, name) => (dir === '/' ? `/${name}` : `${dir}/${name}`);
@@ -30,13 +32,16 @@ const STARTING = 'The VM is starting; its files appear here once it runs.';
 class FileModel {
     constructor() {
         this.volume = WORKSPACE_VOLUME;
-        this.root = WORKSPACE;
+        this.root = WORKSPACE;       // where the guest sees `top`
+        this.where = 'workspace';    // or 'scratchpad': the open chat's folder
+        this.top = '/';              // the folder of the volume shown as the root
+        this.chat = null;            // the chat whose scratchpad it shows
         this.host = null;            // the project's VolumeHost
         this.links = null;           // its LinkedFolders: synced before each listing; its folders are marked
         this.path = '/';
         this.entries = null;         // the open folder's listing, or null (not yet, or no volume)
         this.emptyText = STARTING;
-        this.preview = null;         // { path, title, text }
+        this.preview = null;         // { path, title, text, kind (html, markdown, svg or null), url: the rendered preview shown, or null }
         this.selected = new Set();   // names ticked in the open folder
         this.busy = new Map();       // path -> what is happening to it (copying in, uploading, deleting…)
         this.tasks = new Map();      // running operations, shown in the bar: id -> text
@@ -52,10 +57,30 @@ class FileModel {
     /** Point it at a project: its volume host and linked folders. */
     show(p) {
         const r = rt(p);
+        this.project = p;
         this.host = r.volumes;
         this.links = r.links;
-        return this.open('/');
+        return this.open(this.top);
     }
+
+    /** The open chat changed: its scratchpad, if that shows (after show() for a new project). */
+    showChat(c) {
+        const before = this.chat;
+        this.chat = c;
+        if (this.where === 'scratchpad' && before?.id !== c?.id) return this.setWhere('scratchpad');
+        return null;
+    }
+
+    /** Show the project's workspace, or the open chat's scratchpad folder. */
+    setWhere(where) {
+        this.where = where === 'scratchpad' && this.chat ? 'scratchpad' : 'workspace';
+        this.root = this.where === 'scratchpad' ? scratchpadDir(this.chat.id) : WORKSPACE;
+        this.top = this.where === 'scratchpad' ? `${SCRATCHPADS_IN}/${this.chat.id}` : '/';
+        return this.open(this.top);
+    }
+
+    /** A volume path as the guest sees it. */
+    shown(p) { return `${this.root}${this.top === '/' ? p : p.slice(this.top.length)}`; }
 
     /**
      * Show a running operation in the bar until done() (with a spinner); also
@@ -98,11 +123,15 @@ class FileModel {
             return;
         }
         if (seq !== this._seq) return;
-        if (entries === null && this.path !== '/') {   // the folder went away
+        if (entries === null && this.path !== this.top) {   // the folder went away
             this.path = parentOf(this.path);
             return this.refresh();
         }
-        this._list(entries || [], 'This folder is empty. Drop files or folders here, or press Upload.');
+        // The chats' scratchpad folders show under Scratchpad, each with its chat.
+        if (this.path === '/') entries = entries?.filter((e) => `/${e.name}` !== SCRATCHPADS_IN);
+        this._list(entries || [], this.where === 'scratchpad' && this.path === this.top
+            ? `This chat's scratchpad folder is empty: its agent keeps temporary files here. Drop files or folders here, or press Upload.`
+            : 'This folder is empty. Drop files or folders here, or press Upload.');
     }
 
     _list(entries, emptyText) {
@@ -136,7 +165,7 @@ class FileModel {
        leads nowhere (the workspace is the whole volume), so it is shown inert. */
     rows() {
         const sorted = [...(this.entries || [])].sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
-        const top = this.path === '/';
+        const top = this.path === this.top;
         sorted.unshift({ name: '.', dir: true, self: true }, { name: '..', dir: true, up: true, top });
         return sorted.map((e) => {
             const full = e.self ? this.path : e.up ? parentOf(this.path) : join(this.path, e.name);
@@ -156,11 +185,13 @@ class FileModel {
 
     async _preview(path) {
         const bytes = await this.host.volumeGetFile(this.volume, path).catch(() => null);
-        if (!bytes) { this.problem(`Could not read ${this.root}${path}.`); return this.refresh(); }
+        if (!bytes) { this.problem(`Could not read ${this.shown(path)}.`); return this.refresh(); }
         const text = bytes.length <= PREVIEW_MAX ? asText(bytes) : null;
         this.preview = {
             path,
-            title: `${this.root}${path} · ${formatSize(bytes.length)}`,
+            kind: previewKind(path),
+            url: null,
+            title: `${this.shown(path)} · ${formatSize(bytes.length)}`,
             text: text ?? (bytes.length > PREVIEW_MAX
                 ? 'This file is too large to preview. Download it to open it.'
                 : 'This is a binary file. Download it to open it.'),
@@ -168,6 +199,34 @@ class FileModel {
         this.changed();
     }
     closePreview() { this.preview = null; this.changed(); }
+
+    /* The open file rendered (HTML, Markdown, SVG), sandboxed, in the panel (src/app/preview.js). */
+    async showRendered(on) {
+        const pv = this.preview;
+        if (!pv?.kind) return;
+        if (!on) { pv.url = null; this.changed(); return; }
+        try {
+            await previewReady();
+            if (this.preview === pv) { pv.url = `${previewUrl(this.project, this.volume, pv.path)}?v=${Date.now().toString(36)}`; this.changed(); }
+        } catch (e) { this.problem(`Could not show ${this.shown(pv.path)} rendered: ${e.message}`); }
+    }
+
+    /* The open file's preview in a tab of its own. The tab is opened at once (a
+       browser lets a click open one, not a promise later), then sent there. */
+    async openPreviewTab() {
+        const pv = this.preview;
+        if (!pv?.kind) return;
+        const w = window.open('about:blank', '_blank');
+        if (w) w.opener = null;
+        try {
+            await previewReady();
+            const url = previewUrl(this.project, this.volume, pv.path);
+            if (w) w.location.href = url; else window.open(url, '_blank', 'noopener');
+        } catch (e) {
+            w?.close();
+            this.problem(`Could not open the preview of ${this.shown(pv.path)}: ${e.message}`);
+        }
+    }
 
     /*
      * Delete paths, except that a linked folder is unlinked instead: its files
@@ -178,19 +237,19 @@ class FileModel {
     async _remove(paths) {
         const unlinked = [];
         await this._withBusy(paths, 'deleting…', async () => {
-            const t = this.task(paths.length === 1 ? `Deleting ${this.root}${paths[0]}…` : `Deleting ${paths.length} items…`);
+            const t = this.task(paths.length === 1 ? `Deleting ${this.shown(paths[0])}…` : `Deleting ${paths.length} items…`);
             try {
                 for (const path of paths) {
                     try {
                         if (this.links?.at(path)) {
                             this.busy.set(path, 'unlinking…');
-                            t.update(`Unlinking ${this.root}${path}…`);
+                            t.update(`Unlinking ${this.shown(path)}…`);
                             if (await this.links.unlink(path)) unlinked.push(path);
                             continue;
                         }
                         await this.host.volumeDelete(this.volume, path);
                     } catch (e) {
-                        this.problem(`Could not delete ${this.root}${path}: ${e.message}`);
+                        this.problem(`Could not delete ${this.shown(path)}: ${e.message}`);
                     }
                     const p = this.preview?.path;
                     if (p && (p === path || p.startsWith(`${path}/`))) this.preview = null;
@@ -200,7 +259,7 @@ class FileModel {
             }
         });
         for (const path of unlinked) {
-            this.note(`Unlinked ${this.root}${path}. Its files stay here, no longer synced, and the folder on your `
+            this.note(`Unlinked ${this.shown(path)}. Its files stay here, no longer synced, and the folder on your `
                 + 'computer is unchanged. Delete it again to remove the copy from the workspace.');
         }
     }
@@ -223,7 +282,7 @@ class FileModel {
         const names = [...this.selected].sort();
         if (!names.length) return;
         const paths = names.map((n) => join(this.path, n));
-        const shown = paths.slice(0, 10).map((p) => `  ${this.root}${p}${this.links?.at(p) ? '  (unlink)' : ''}`).join('\n')
+        const shown = paths.slice(0, 10).map((p) => `  ${this.shown(p)}${this.links?.at(p) ? '  (unlink)' : ''}`).join('\n')
             + (names.length > 10 ? `\n  … and ${names.length - 10} more` : '');
         const onlyLinks = paths.every((p) => this.links?.at(p));
         if (!confirm((onlyLinks
@@ -240,7 +299,7 @@ class FileModel {
         const names = [...this.selected].sort();
         if (!names.length) return;
         if (names.length === 1) return this.download(join(this.path, names[0]));
-        const folder = this.path === '/' ? this.root.split('/').filter(Boolean).pop() || 'workspace' : this.path.slice(this.path.lastIndexOf('/') + 1);
+        const folder = this.path === this.top ? this.root.split('/').filter(Boolean).pop() || 'workspace' : this.path.slice(this.path.lastIndexOf('/') + 1);
         return this._downloadZip(names.map((n) => join(this.path, n)), `${folder}.zip`);
     }
 
@@ -251,7 +310,7 @@ class FileModel {
             return this._downloadZip([path], `${name}.zip`);
         }
         const bytes = await this.host.volumeGetFile(this.volume, path).catch(() => null);
-        if (!bytes) { this.problem(`Could not read ${this.root}${path}.`); return; }
+        if (!bytes) { this.problem(`Could not read ${this.shown(path)}.`); return; }
         saveBlob(new Blob([bytes]), name);
     }
 
@@ -297,8 +356,8 @@ class FileModel {
 
     async delete(path) {
         const linkRoot = this.links?.at(path);
-        if (!confirm(linkRoot ? `Unlink ${this.root}${path}?${this._linkNote([path])}`
-            : `Delete ${this.root}${path}? This can't be undone.${this._linkNote([path])}`)) return;
+        if (!confirm(linkRoot ? `Unlink ${this.shown(path)}?${this._linkNote([path])}`
+            : `Delete ${this.shown(path)}? This can't be undone.${this._linkNote([path])}`)) return;
         await this._remove([path]);
         this.preview = null;
         await this.refresh();
@@ -416,7 +475,7 @@ export async function copyFolderIn(picked, dir = files.path) {
         await volumes.volumeMkdir(WORKSPACE_VOLUME, path);
         await files.refresh();
         await files.upload(items, dir);
-        addMessage('note', `Copied ${top} from your computer into ${WORKSPACE}${path} (${picked.length} files, ${formatSize(bytes)}). `
+        addMessage('note', `Copied ${top} from your computer into ${files.shown(path)} (${picked.length} files, ${formatSize(bytes)}). `
             + 'It is a copy: this browser can\'t link folders, so changes on either side stay on that side. '
             + 'Download files from the Files tab to take them back.');
     } catch (e) {

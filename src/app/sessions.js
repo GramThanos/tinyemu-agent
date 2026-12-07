@@ -32,6 +32,7 @@ import { formatSize, S, seconds, stampText } from './state.js';
 import { settings } from './settings.js';
 import { addUsage, countTool } from './stats.js';
 import { projectOf } from './world.js';
+import { announceChat, ownsChat } from './tabs.js';
 import { files } from './files.js';
 import { layout, panelShown } from './layout.js';
 
@@ -206,10 +207,13 @@ export function flushChats() {
 /* The provider's history goes with the chat, so a reload carries on from it. */
 export async function saveChat(c = S.chat) {
     if (!c || !S.chats.includes(c)) return;
+    // A chat of a project another tab owns is that tab's to save (src/app/tabs.js).
+    if (!ownsChat(c)) return;
     const a = S.sessions.get(c.id)?.agent;
     if (a) { try { c.history = a.provider.exportHistory?.() ?? c.history; } catch { /* keep the last */ } }
     try {
         await chatStore.put({ ...c, exchanges: c.exchanges.slice(-MAX_EXCHANGES) });
+        announceChat(c);
     } catch (e) {
         console.warn('chats: could not save', e);
     }

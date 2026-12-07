@@ -20,6 +20,7 @@ import Composer from './Composer.jsx';
 import ChatInfo from './ChatInfo.jsx';
 import ContextPanel from './ContextPanel.jsx';
 import Icon from './Icon.jsx';
+import { elsewhereText, takeOver } from '../app/tabs.js';
 
 function ContextMeter() {
     const a = ses().agent;
@@ -76,6 +77,25 @@ function Header() {
     );
 }
 
+/* A project another tab of the page owns (src/app/tabs.js): its chats are read-only here. */
+function Elsewhere() {
+    const pid = projectOf(S.chat).id;
+    const text = elsewhereText(pid);
+    if (!text) return null;
+    const busy = S.elsewhere?.[pid] === 'busy';
+    const force = () => {
+        if (confirm('Take this project from the other tab now? What it is doing there stops, unsaved: its agent\x27s turn is cut off '
+            + 'and its machine stops without saving its state. Files it wrote in the last few seconds may be lost.')) takeOver(pid, { force: true });
+    };
+    return (
+        <div id="elsewhere" role="status">
+            <span>{text}</span>
+            {S.elsewhere[pid] !== 'asked' && !busy && <button onClick={() => takeOver(pid)}>Use it here</button>}
+            {busy && <button className="danger" onClick={force}>Take it now</button>}
+        </div>
+    );
+}
+
 export default function ChatColumn() {
     const drawn = [...S.sessions.values()].filter((s) => s.drawn || s.chat === S.chat);
     return (
@@ -87,6 +107,7 @@ export default function ChatColumn() {
                 <div id="logs">
                     {drawn.map((s) => <ChatLog key={s.chat.id} s={s} open={s.chat === S.chat} />)}
                 </div>
+                <Elsewhere />
                 <Composer />
             </div>
         </main>

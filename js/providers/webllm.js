@@ -44,6 +44,41 @@ export const WEBLLM_MODELS = [
     { id: 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC', label: 'Qwen2.5 1.5B (1.6 GB VRAM, weak with tools)' },
 ].map((m) => ({ ...m, contextWindow: CONTEXT_WINDOW }));
 
+/* WebLLM keeps the downloaded weights, configs and wasm in Cache Storage, in caches
+ * named `webllm/...` (it would use IndexedDB only with useIndexedDBCache, which the
+ * page never sets). Read and deleted here without loading WebLLM. */
+const isWebLLMCache = (name) => name.startsWith('webllm/');
+
+/**
+ * What WebLLM has cached in this browser: the models whose files are there, and
+ * their size as far as the cached responses say (0 when none says).
+ * @returns {Promise<{ models: string[], files: number, bytes: number }>}
+ */
+export async function webllmCacheStats() {
+    const out = { models: [], files: 0, bytes: 0 };
+    if (!globalThis.caches) return out;
+    const models = new Set();
+    for (const name of (await caches.keys()).filter(isWebLLMCache)) {
+        const cache = await caches.open(name);
+        for (const req of await cache.keys()) {
+            out.files++;
+            // Weights come from .../<model id>/resolve/...: name the model by that folder.
+            const m = /\/([^/]+)\/resolve\//.exec(req.url);
+            if (m) models.add(decodeURIComponent(m[1]));
+            const res = await cache.match(req);
+            out.bytes += Number(res?.headers.get('content-length')) || 0;
+        }
+    }
+    out.models = [...models];
+    return out;
+}
+
+/** Delete everything WebLLM cached. A loaded model keeps running; its next load downloads again. */
+export async function deleteWebLLMCache() {
+    if (!globalThis.caches) return;
+    for (const name of (await caches.keys()).filter(isWebLLMCache)) await caches.delete(name);
+}
+
 /* navigator.gpu can exist with no adapter behind it, e.g. on a blocklisted GPU. */
 export async function hasWebGPU() {
     try { return !!(await navigator.gpu?.requestAdapter()); } catch { return false; }

@@ -226,6 +226,10 @@ await test('the bash.js bridge refuses scripts that need the guest\'s files', as
     const r = await b.exec({ script: 'cat "$AGENT_DIR/data"', outputs: ['data'] });
     assert.equal(r.rc, 1);
     assert.match(DEC.decode(r.out), /needs the VM/);
+    // Scripts go through as written: a quoted \( stays as it is.
+    const s = await b.exec({ script: String.raw`echo 'a\(b' "c\)d"`, cwd: '/' });
+    assert.equal(s.rc, 0, DEC.decode(s.out));
+    assert.equal(DEC.decode(s.out), 'a\\(b c\\)d\n');
     const t = createTools(b, { jsBash: () => js });
     const w = await t.run('read', { path: '/tmp/nothing' });
     assert.equal(w.isError, true);

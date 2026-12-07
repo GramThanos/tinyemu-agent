@@ -13,6 +13,7 @@ const BUTTONS = [
     ['workspace', null, 'Delete everything in the open chat\'s project\'s /workspace, and unlink its linked folders'],
     ['skills', 'Delete skills', 'Delete every imported skill'],
     ['states', 'Delete saved states', 'Delete the saved state of every machine of every project'],
+    ['models', 'Delete in-browser models', 'Delete the WebGPU models downloaded to this browser'],
     ['settings', 'Reset settings', 'Put the settings back to their defaults, and reload'],
     ['chats', 'Delete chats', 'Delete every chat, and start a new one'],
     ['everything', 'Delete everything', 'Delete all of the above, every project and the providers with their keys, and reload'],
@@ -36,7 +37,7 @@ export default function DataSection() {
             refresh();
         }
     };
-    const disabled = { skills: stats && !stats.hasSkills, states: stats && !stats.hasStates };
+    const disabled = { skills: stats && !stats.hasSkills, states: stats && !stats.hasStates, models: stats && !stats.hasModels };
     return (
         <div id="setData" className="dlg-pane page" role="tabpanel">
             <h2>Data <button id="dataRefresh" title="Count again" onClick={refresh}><Icon name="reload" size={12} />Refresh</button></h2>

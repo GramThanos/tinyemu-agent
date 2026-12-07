@@ -26,6 +26,8 @@ export const S = {
     resumeAsked: false, // offerResume has run
     distroList: [],     // [{ name, label, arch, description, config }]
     distroProblem: null,// why the list couldn't be read
+    imported: [],       // machines imported from a file (js/machineImport.js), shaped as distroList's
+    importing: null,    // { name, done, total } while one is imported
     loaded: false,      // boot() has opened a chat
 };
 
