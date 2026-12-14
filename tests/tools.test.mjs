@@ -2962,4 +2962,22 @@ await test('a view\'s own tools are offered and run whatever its policy says', a
 });
 
 rmSync(base, { recursive: true, force: true });
+await test('the attachments tool lists the page\'s list for the calling chat, without the VM, only when given one', async () => {
+    const never = { exec: async () => { throw new Error('the VM was used'); } };
+    const seen = [];
+    const attachments = { list: (ctx) => { seen.push(ctx.meta.chatId); return [{ path: '/scratchpads/c1/attachments/a.pdf', size: 2048, type: 'application/pdf' }]; } };
+    const tools = createTools(never, { attachments });
+    assert.ok(tools.defs.some((d) => d.name === 'attachments'));
+    assert.ok(!createTools(never).defs.some((d) => d.name === 'attachments'));
+    assert.ok(ALL_TOOL_NAMES.includes('attachments'));
+    const ctx = { meta: { chatId: 'c1' }, out: {} };
+    const r = await tools.run('Attachments', {}, ctx);
+    assert.equal(r.isError, false);
+    assert.match(r.content, /Files attached to this chat \(1\):\n- \/scratchpads\/c1\/attachments\/a\.pdf \(2\.0 KB, application\/pdf\)/);
+    assert.deepEqual(seen, ['c1']);
+    assert.equal(ctx.out.via, 'page');
+    const none = createTools(never, { attachments: { list: () => [] } });
+    assert.equal((await none.run('attachments', {}, ctx)).content, 'No files are attached to this chat.');
+});
+
 console.log(process.exitCode ? `some tests FAILED (${passed} passed)` : `all ${passed} tests passed`);

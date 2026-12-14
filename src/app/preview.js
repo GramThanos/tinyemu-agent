@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * preview.js — previews of workspace files (HTML, Markdown, SVG, and
+ * preview.js — previews of workspace files (HTML, Markdown, SVG, images, and
  * documents: PDF, Word, spreadsheets, PowerPoint), sandboxed: opened in a tab of their own or shown in the Files panel, from
  * preview/<token>/<path>, which the service worker (public/sw.js) answers by
  * asking this page. js/preview.js says why they are safe.
@@ -14,7 +14,8 @@
 'use strict';
 
 import showdown from 'showdown';
-import { dataUrl, documentPage, isDocumentKind, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, typeOf } from '../../js/preview.js';
+import { dataUrl, documentPage, imagePage, isDocumentKind, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, typeOf } from '../../js/preview.js';
+import { highlightHtml, loadHighlighter } from './highlight.js';
 import { S } from './state.js';
 import { serveMachines, workerOff } from './worker.js';
 import { rt } from './world.js';
@@ -90,9 +91,11 @@ async function answer({ token, path }) {
     if (kind === 'html') out = new TextEncoder().encode(await inlineHtml(new TextDecoder().decode(bytes), file, read, (q) => linkTo(token, q)));
     else if (kind === 'markdown') out = new TextEncoder().encode(await renderMarkdown(bytes, file, read, (q) => linkTo(token, q)));
     else if (isDocumentKind(kind)) out = new TextEncoder().encode(await viewerPage(kind, file, bytes));
+    else if (kind === 'image') out = new TextEncoder().encode(imagePage(file.split('/').pop(), bytes, typeOf(file)));
     else out = bytes;
     const body = out.buffer.byteLength === out.length ? out.buffer : out.slice().buffer;
-    return { status: 200, headers: previewHeaders(kind === 'file' ? 'html' : kind, isDocumentKind(kind) ? 'text/html' : typeOf(file)), body };
+    const page = isDocumentKind(kind) || kind === 'image';
+    return { status: 200, headers: previewHeaders(kind === 'file' ? 'html' : kind, page ? 'text/html' : typeOf(file)), body };
 }
 
 const linkTo = (token, path) => `${new URL(`${PREVIEW_PATH}${token}`, location.href).pathname}${encodePath(path)}`;
@@ -200,6 +203,14 @@ async function renderMarkdown(bytes, file, read, link) {
         const ref = el.getAttribute('href');
         const path = resolveRef(file, ref);
         if (path) el.setAttribute('href', link(path) + refTail(ref));
+    }
+    // Code blocks that name their language, coloured: this document is the sandboxed one.
+    const blocks = [...doc.querySelectorAll('pre > code[class*="language-"]')];
+    const hljs = blocks.length ? await loadHighlighter().catch(() => null) : null;
+    for (const el of hljs ? blocks : []) {
+        const lang = /(?:^|\s)language-([\w+#.-]+)/.exec(el.getAttribute('class'))?.[1]?.toLowerCase();
+        const html = highlightHtml(hljs, el.textContent, lang);
+        if (html != null) { el.innerHTML = html; el.classList.add('hljs'); }
     }
     return markdownPage(title, doc.body.innerHTML);
 }

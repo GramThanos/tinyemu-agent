@@ -25,6 +25,8 @@
 import { pauses } from './pause.js';
 import { SKILL_TOOL, skillToolDef } from './skills.js';
 import { PYTHON_VERSION_SHORT } from './python.js';
+import { ATTACHMENTS_DEF, ATTACHMENTS_TOOL, formatAttachments } from './attachments.js';
+export { ATTACHMENTS_TOOL };
 
 export const DEFAULT_CWD = '/workspace';
 
@@ -437,7 +439,7 @@ export function scratchpadUpdate(input, old = '') {
 }
 
 /** Every tool name the page can offer, for settings. */
-export const ALL_TOOL_NAMES = [...TOOL_DEFS.map((d) => d.name), SKILL_TOOL, DELEGATE_TOOL, DEBATE_TOOL, ASK_TOOL, TODO_WRITE, TODO_READ, SCRATCHPAD_TOOL];
+export const ALL_TOOL_NAMES = [...TOOL_DEFS.map((d) => d.name), SKILL_TOOL, DELEGATE_TOOL, DEBATE_TOOL, ASK_TOOL, TODO_WRITE, TODO_READ, SCRATCHPAD_TOOL, ATTACHMENTS_TOOL];
 
 /**
  * A name in snake_case: TodoWrite → todo_write, askUser → ask_user, Ask-User →
@@ -673,7 +675,8 @@ const TODO_TOOLS = new Set([TODO_WRITE, TODO_READ]);
  *
  * `todos` ({ get(ctx), set(ctx, list) }) adds TodoWrite and TodoRead: the caller's
  * to-do list, kept by the page per agent (ctx.meta says whose). `notes` ({ get(ctx),
- * set(ctx, text) }) adds the scratchpad tool the same way.
+ * set(ctx, text) }) adds the scratchpad tool the same way, and `attachments` ({ list(ctx) })
+ * the attachments tool (js/attachments.js).
  *
  * A view's `withPolicy(fn)` decides per tool for that view: fn(name) true (on),
  * false (off) or undefined (as `isEnabled` says). A chat's mode uses it. A view's
@@ -684,7 +687,7 @@ const TODO_TOOLS = new Set([TODO_WRITE, TODO_READ]);
 export function createTools(bridgeOrPromise, {
     cwd = DEFAULT_CWD, readyTimeoutMs = READY_TIMEOUT_MS, skills = null, delegate = null, debate = null, ask = null, isEnabled = () => true,
     sync = null, files = null, bashTimeoutMs = () => BASH_DEFAULT_MS, bashKeepLines = () => 0, env = () => ({}), jsBash = () => null,
-    extraTools = () => [], todos = null, notes = null,
+    extraTools = () => [], todos = null, notes = null, attachments = null,
 } = {}) {
     /* Tools from outside (MCP servers): [{ name, def, run(input, ctx), check?(input), via? }],
      * read at each use. They need no VM and aren't ordered per file. */
@@ -731,7 +734,7 @@ export function createTools(bridgeOrPromise, {
         const skill = skills && skillToolDef(skills.enabled ? skills.enabled() : skills.list());
         const base = TOOL_DEFS.map((d) => (d.name === BASH_TOOL ? (jsShell() ? bashJsDef : bashDef)(defaultTimeout()) : d));
         return [...base, skill, delegate && DELEGATE_DEF, debate && DEBATE_DEF, ask && ASK_DEF, todos && TODO_WRITE_DEF, todos && TODO_READ_DEF,
-            notes && SCRATCHPAD_DEF,
+            notes && SCRATCHPAD_DEF, attachments && ATTACHMENTS_DEF,
             ...extras().map((x) => x.def)].filter(Boolean);
     };
     let bridge = null;
@@ -1053,7 +1056,7 @@ echo "$! $J"`,
         // (a sub-agent); a Bash call adds the guest's health (GuestBridge.parseHealth).
         const served = FILE_TOOLS.has(name) && route(abs(input.path, sh));
         const inPage = served || name === SKILL_TOOL || (name === BASH_TOOL && jsShell() && !input.run_in_background);
-        if (ctx.out) ctx.out.via = name === ASK_TOOL ? 'user' : name === DELEGATE_TOOL || name === DEBATE_TOOL ? 'model' : inPage || TODO_TOOLS.has(name) || name === SCRATCHPAD_TOOL ? 'page' : 'vm';
+        if (ctx.out) ctx.out.via = name === ASK_TOOL ? 'user' : name === DELEGATE_TOOL || name === DEBATE_TOOL ? 'model' : inPage || TODO_TOOLS.has(name) || name === SCRATCHPAD_TOOL || name === ATTACHMENTS_TOOL ? 'page' : 'vm';
         return runChecked(name, input, ctx, sh, served);
     }
 
@@ -1074,6 +1077,7 @@ echo "$! $J"`,
                 if (r.changed) await notes.set(ctx, r.text);
                 return { content: input.action === 'read' ? (r.text || 'The scratchpad is empty.') : `Saved: the scratchpad holds ${r.text.length} characters.`, isError: false };
             }
+            if (name === ATTACHMENTS_TOOL) return { content: formatAttachments(await attachments.list(ctx)), isError: false };
             if (name === SKILL_TOOL || name === DELEGATE_TOOL || name === DEBATE_TOOL) {
                 // None needs the VM: a sub-agent's own calls wait for it.
                 try {

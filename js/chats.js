@@ -12,7 +12,9 @@
  *     usage, toolStats, compactions, exchanges,   the Settings and Log tabs' figures
  *     stats,       { turns, workMs }, for the chat's ⓘ figures
  *     turn,        { running, started } while a turn runs, so a reload can resume it
- *     debates }    callId -> a running debate's state (js/debate.js), to resume it
+ *     debates,     callId -> a running debate's state (js/debate.js), to resume it
+ *     histEpoch,   moved on whenever the model's history is rewritten (js/rewind.js)
+ *     restoreText } a fork's conversation, told to its model once when its history couldn't be cut
  *
  * A sub-agent's chat (read-only) has as well: kind: 'sub', parent (its main
  * chat's id), callId (the Delegate call), subName, shell, task, and status:
@@ -22,9 +24,12 @@
  *
  * Events are plain JSON, never markup: the page draws them with textContent, as it
  * draws live messages.
- *   { k: 'user', text, at, took?, answer? } a message you sent (took: when the
- *                                           agent took one sent while it worked;
- *                                           answer: your answer to ask_user)
+ *   { k: 'user', text, at, took?, answer?, hist?, files? } a message you sent (took:
+ *                                           when the agent took one sent while it
+ *                                           worked; answer: your answer to ask_user;
+ *                                           hist: { mark, epoch } where the model's
+ *                                           history stood, for a rollback; files: its
+ *                                           attachments [{ name, path, size, type }])
  *   { k: 'assistant', text, stat? }         a reply; stat: { text, title }
  *   { k: 'thinking', text, stat? }
  *   { k: 'tool', call, output, isError, statText, statTitle, title, done }

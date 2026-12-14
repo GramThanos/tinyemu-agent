@@ -26,15 +26,48 @@ import { envKeyOf, projectOf } from '../app/world.js';
 import { cardsOpen, debatersOf, logTopic, subChatOf, touch } from '../app/sessions.js';
 import { switchChat } from '../app/chatOps.js';
 import { Markdown } from './Markdown.jsx';
+import { canRewind, copyMessage, forkAt, isLastReply, retryLast, rollBack } from '../app/messages.js';
+import { startsTurn } from '../../js/rewind.js';
+import { humanSize } from '../../js/attachments.js';
 import Icon from './Icon.jsx';
 
 const Stat = ({ stat }) => (stat ? <span className="mstat" title={stat.title}>{stat.text}</span> : null);
 
-const Message = memo(function Message({ it }) {
+/* The buttons under a message you sent or a reply, shown on hover (src/app/messages.js). */
+function MessageActions({ it, s, idle, last }) {
+    const [copied, setCopied] = useState(false);
+    const mine = s.chat.kind !== 'sub';
+    const turn = it.ev && startsTurn(it.ev);
+    const act = (icon, label, title, fn, disabled = false) => (
+        <button type="button" title={title} aria-label={label} disabled={disabled} onClick={fn}><Icon name={icon} size={12} /></button>
+    );
+    const busy = idle ? '' : ' (when the agent has finished)';
+    return (
+        <div className="macts">
+            {act('copy', copied ? 'Copied' : 'Copy', copied ? 'Copied' : it.cls === 'assistant' ? 'Copy the reply (as Markdown)' : 'Copy the message', async () => {
+                if (await copyMessage(it)) { setCopied(true); setTimeout(() => setCopied(false), 1500); }
+            })}
+            {copied && <span className="mnote" role="status">copied</span>}
+            {mine && turn && act('rollback', 'Roll back to here', `Roll back to this message: it and everything after go, and it comes back in the box to change and send again${busy}`, () => rollBack(s, it), !idle)}
+            {mine && last && act('reload', 'Retry', `Ask for this reply again: it goes, and your message is sent again${busy}`, () => retryLast(s), !idle)}
+            {mine && it.ev && (turn || it.cls === 'assistant') && act('fork', 'Fork from here', (turn
+                ? 'Fork: a new chat with the conversation before this message, the message in its box'
+                : 'Fork: a new chat with the conversation up to this reply') + busy, () => forkAt(s, it), !idle)}
+        </div>
+    );
+}
+
+const Message = memo(function Message({ it, s, idle, last }) {
     const [actions, setActions] = useState(true);
+    const own = s && it.ev && (it.cls === 'user' || it.cls === 'assistant');
     return (
         <div className={`msg ${it.cls}`}>
             {it.cls === 'assistant' ? <Markdown text={it.text} /> : it.text}
+            {!!it.files?.length && (
+                <div className="attachments">
+                    {it.files.map((f) => <span key={f.name} className="attachment" title={f.path}><Icon name="attach" size={12} />{f.name}<span className="meta">{humanSize(f.size)}</span></span>)}
+                </div>
+            )}
             {it.actions && actions && (
                 <div className="actions">
                     {it.actions.map(([label, fn]) => (
@@ -43,6 +76,7 @@ const Message = memo(function Message({ it }) {
                 </div>
             )}
             <Stat stat={it.stat} />
+            {own && <MessageActions it={it} s={s} idle={idle} last={last} />}
         </div>
     );
 });
@@ -193,7 +227,14 @@ function Queued({ q }) {
 const WINDOW = 150;
 
 function ChatLog({ s, open }) {
-    useTopics(logTopic(s.chat));
+    useTopics(logTopic(s.chat), 'ui');
+    const idle = canRewind(s);
+    // The last reply, which Retry asks for again.
+    let lastId = null;
+    for (let k = s.items.length - 1; k >= 0; k--) {
+        const x = s.items[k];
+        if (x.kind === 'msg' && (x.cls === 'assistant' || x.cls === 'user')) { if (isLastReply(s, x)) lastId = x.id; break; }
+    }
     const el = useRef(null);
     const atEnd = useRef(true);
     // The first item drawn: null follows the end (the last WINDOW); a number holds
@@ -234,7 +275,7 @@ function ChatLog({ s, open }) {
                 </button>
             )}
             {s.items.slice(first).map((it) => {
-                if (it.kind === 'msg') return <Message key={it.id} it={it} v={it.v} />;
+                if (it.kind === 'msg') return <Message key={it.id} it={it} v={it.v} s={s} idle={idle} last={it.id === lastId} />;
                 if (it.kind === 'thinking') return <Thinking key={it.id} it={it} v={it.v} />;
                 if (it.kind === 'compaction') return <Compaction key={it.id} it={it} v={it.v} />;
                 if (it.kind === 'welcome') return <Welcome key={it.id} s={s} />;

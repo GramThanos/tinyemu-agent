@@ -9,16 +9,51 @@
 import { useEffect, useRef, useState } from 'react';
 import { subscribe, useTopics } from '../../app/store.js';
 import { formatSize, S } from '../../app/state.js';
-import { canLink, copyFolderIn, files, pickAndLink, reconnectLinks } from '../../app/files.js';
+import { canLink, copyFolderIn, files, join, pickAndLink, reconnectLinks } from '../../app/files.js';
+import { openMenu } from '../../app/dialogs.js';
 import { projectOf, rt } from '../../app/world.js';
-import { isDocumentKind } from '../../../js/preview.js';
+import { opensRendered, previewKind } from '../../../js/preview.js';
 import Icon from '../Icon.jsx';
+import { Code } from '../Code.jsx';
 
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+/* Rows dragged within the list, to move them: their volume paths. */
+const ROWS_TYPE = 'application/x-tinyemu-files';
+const carriesRows = (e) => [...(e.dataTransfer?.types || [])].includes(ROWS_TYPE);
+
+/* A row's menu (right click, the menu key, Shift+F10): what can be done to it, or to
+ * every ticked row when it is one of them. At the pointer, or under the row. */
+function rowMenu(r, e) {
+    const at = e.clientX || e.clientY ? { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY }
+        : e.currentTarget.getBoundingClientRect();
+    const ticked = files.selected.size > 1 && files.selected.has(r.name);
+    const paths = ticked ? [...files.selected].sort().map((n) => join(files.path, n)) : [r.full];
+    const link = !ticked && r.link;
+    const items = ticked ? [
+        { group: `${paths.length} ticked items` },
+        { label: 'Move to…', hint: 'Into another folder', onclick: () => files.moveSelected() },
+        { label: `Download (${paths.length})`, hint: 'As one .zip', onclick: () => files.downloadSelected() },
+        { sep: true },
+        { label: `Delete (${paths.length})`, hint: 'Asks first', onclick: () => files.deleteSelected() },
+    ] : [
+        { label: r.dir ? 'Open' : 'Preview', onclick: () => files.go(r) },
+        ...(!r.dir ? [{ label: 'Open preview in a tab', hint: 'Rendered, sandboxed (HTML, Markdown, SVG, images, documents)', disabled: !previewKind(r.full), onclick: () => files.openPreviewTabOf(r.full) }] : []),
+        { sep: true },
+        { label: 'Rename…', hint: 'F2', disabled: !!link, onclick: () => files.rename(r.full) },
+        { label: 'Move to…', hint: 'Or drag it onto a folder', disabled: !!link, onclick: () => files.moveTo(paths) },
+        { label: r.dir ? `Download ${r.name}.zip` : 'Download', onclick: () => files.download(r.full, r.dir) },
+        { label: 'Copy path', hint: files.shown(r.full), onclick: () => navigator.clipboard?.writeText(files.shown(r.full)).catch(() => {}) },
+        { sep: true },
+        { label: link ? 'Unlink' : 'Delete', hint: link ? 'The files stay here, no longer synced' : 'Asks first', onclick: () => files.delete(r.full) },
+    ];
+    openMenu({ getBoundingClientRect: () => at }, items);
+}
 const filesOf = (input) => { const list = [...input.files]; input.value = ''; return list; };
 
 function Row({ r, target }) {
     const go = () => files.go(r);
+    const nav0 = r.up || r.self;
+    const menu = nav0 ? undefined : (e) => { e.preventDefault(); e.stopPropagation(); rowMenu(r, e); };
     let meta = '';
     let metaTitle;
     if (r.busy) meta = r.busy;
@@ -35,7 +70,19 @@ function Row({ r, target }) {
         <div className={`file${r.dir ? ' dir' : ''}${r.top ? ' inert' : ''}${target ? ' drop-target' : ''}`} role="listitem" tabIndex={r.top ? -1 : 0}
             data-drop-dir={r.dir && !r.top ? r.full : undefined}
             title={r.self ? 'This folder: list it again' : r.up ? (r.top ? 'This is the top folder' : 'The folder above') : undefined}
-            onClick={go} onKeyDown={(e) => { if (e.key === 'Enter') go(); }}>
+            onClick={go} onContextMenu={menu}
+            draggable={!nav0 && !r.busy}
+            onDragStart={nav0 ? undefined : (e) => {
+                const ticked = files.selected.size > 1 && files.selected.has(r.name);
+                const paths = ticked ? [...files.selected].map((n) => join(files.path, n)) : [r.full];
+                e.dataTransfer.setData(ROWS_TYPE, JSON.stringify(paths));
+                e.dataTransfer.effectAllowed = 'move';
+            }}
+            onKeyDown={(e) => {
+                if (e.key === 'Enter') go();
+                else if (e.key === 'F2' && !nav0) { e.preventDefault(); files.rename(r.full); }
+                else if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) && menu) menu(e);
+            }}>
             {nav ? <span /> : (
                 // A tick selects the row; it doesn't open it.
                 <input type="checkbox" checked={files.selected.has(r.name)} aria-label={`Select ${r.name}`}
@@ -90,6 +137,13 @@ export default function FilesPane({ active }) {
         <div id="filesPane" role="tabpanel" aria-labelledby="tabFiles" hidden={!active} className={dropping ? 'dropping' : undefined}
             onDragEnter={(e) => { if (carriesFiles(e)) { depth.current++; setDropping(true); } }}
             onDragOver={(e) => {
+                // Rows dragged onto a folder's row move there.
+                if (carriesRows(e)) {
+                    const dir = dropRow(e);
+                    setTarget(dir);
+                    if (dir) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
+                    return;
+                }
                 if (!carriesFiles(e)) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'copy';
@@ -97,6 +151,16 @@ export default function FilesPane({ active }) {
             }}
             onDragLeave={(e) => { if (carriesFiles(e) && --depth.current <= 0) clearDrop(); }}
             onDrop={(e) => {
+                if (carriesRows(e)) {
+                    const dir = dropRow(e);
+                    setTarget(null);
+                    if (!dir) return;
+                    e.preventDefault();
+                    let paths = [];
+                    try { paths = JSON.parse(e.dataTransfer.getData(ROWS_TYPE)); } catch { /* not ours */ }
+                    if (Array.isArray(paths) && paths.length) files.moveTo(paths.filter((p) => typeof p === 'string'), dir);
+                    return;
+                }
                 if (!carriesFiles(e)) return;
                 e.preventDefault();
                 const dir = dropRow(e) || files.path;
@@ -125,6 +189,8 @@ export default function FilesPane({ active }) {
                 )}
                 {n > 0 && <button id="filesDownloadSelected" onClick={() => files.downloadSelected()}
                     title={n === 1 ? 'Download it (a folder as a .zip)' : 'Download the ticked files and folders as one .zip'}><Icon name="download" size={12} />{`Download (${n})`}</button>}
+                {n > 0 && <button id="filesMoveSelected" onClick={() => files.moveSelected()}
+                    title="Move the ticked files and folders into another folder (or drag them onto a folder)"><Icon name="folder" size={12} />{`Move (${n})`}</button>}
                 {n > 0 && <button id="filesDeleteSelected" onClick={() => files.deleteSelected()}
                     title="Delete the ticked files and folders (linked folders are unlinked)"><Icon name="trash" size={12} />{`Delete (${n})`}</button>}
                 {waiting > 0 && <button id="filesReconnect" onClick={reconnectLinks}
@@ -154,8 +220,8 @@ export default function FilesPane({ active }) {
                 <div id="filePreview">
                     <div id="previewBar">
                         <span id="previewName">{files.preview.title}</span>
-                        {/* A document has no text to switch to: it opens rendered. */}
-                        {files.preview.kind && !isDocumentKind(files.preview.kind) && (
+                        {/* A document or an image has no text to switch to: it opens rendered. */}
+                        {files.preview.kind && !opensRendered(files.preview.kind) && (
                             <button id="previewRender" aria-pressed={!!files.preview.url} onClick={() => files.showRendered(!files.preview.url)}
                                 title={files.preview.url ? 'Show the file\'s text' : 'Show it rendered, sandboxed: it can\'t reach this page, its keys or other projects'}>
                                 <Icon name={files.preview.url ? 'fileText' : 'expand'} size={12} />{files.preview.url ? 'Text' : 'Rendered'}</button>
@@ -174,7 +240,7 @@ export default function FilesPane({ active }) {
                         // opaque origin). No sandbox attribute: some embedded browsers refuse to load
                         // a frame that has one, and it would add nothing the header doesn't.
                         ? <iframe id="previewFrame" title={`${files.preview.title}, rendered`} src={files.preview.url} referrerPolicy="no-referrer" />
-                        : <pre id="previewBody">{files.preview.text}</pre>}
+                        : <Code as="pre" id="previewBody" text={files.preview.text} lang={files.preview.lang} />}
                 </div>
             )}
         </div>

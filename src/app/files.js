@@ -20,9 +20,10 @@ import { emit } from './store.js';
 import { asText, formatSize, S, saveBlob } from './state.js';
 import { addMessage } from './sessions.js';
 import { projectOf, rt, SCRATCHPADS_IN, scratchpadDir, WORKSPACE, WORKSPACE_VOLUME } from './world.js';
-import { choose } from './dialogs.js';
-import { isDocumentKind, previewKind } from '../../js/preview.js';
+import { askText, choose } from './dialogs.js';
+import { opensRendered, previewKind } from '../../js/preview.js';
 import { previewReady, previewUrl } from './preview.js';
+import { languageOf } from './highlight.js';
 
 const PREVIEW_MAX = 2 * 1024 * 1024;
 const DOCUMENT_MAX = 48 * 1024 * 1024;   // a document travels to its viewer whole, as base64
@@ -188,8 +189,8 @@ class FileModel {
         const bytes = await this.host.volumeGetFile(this.volume, path).catch(() => null);
         if (!bytes) { this.problem(`Could not read ${this.shown(path)}.`); return this.refresh(); }
         let kind = previewKind(path);
-        // A document has no text to show: it opens rendered, unless it is too large to carry.
-        const doc = isDocumentKind(kind);
+        // A document or an image has no text to show: it opens rendered, unless it is too large to carry.
+        const doc = opensRendered(kind);
         if (doc && bytes.length > DOCUMENT_MAX) kind = null;
         const text = doc ? null : bytes.length <= PREVIEW_MAX ? asText(bytes) : null;
         const pv = this.preview = {
@@ -197,6 +198,7 @@ class FileModel {
             kind,
             url: null,
             title: `${this.shown(path)} · ${formatSize(bytes.length)}`,
+            lang: text != null ? languageOf(path) : null,   // colours, when the text is the file's
             text: text ?? (doc && kind ? 'Opening…'
                 : bytes.length > (doc ? DOCUMENT_MAX : PREVIEW_MAX)
                 ? 'This file is too large to preview. Download it to open it.'
@@ -205,7 +207,7 @@ class FileModel {
         this.changed();
         if (doc && kind) {
             await this.showRendered(true);
-            if (this.preview === pv && !pv.url) { pv.text = 'This document can\'t be previewed here. Download it to open it.'; this.changed(); }
+            if (this.preview === pv && !pv.url) { pv.text = `This ${kind === 'image' ? 'image' : 'document'} can't be previewed here. Download it to open it.`; this.changed(); }
         }
     }
     closePreview() { this.preview = null; this.changed(); }
@@ -223,9 +225,14 @@ class FileModel {
 
     /* The open file's preview in a tab of its own. The tab is opened at once (a
        browser lets a click open one, not a promise later), then sent there. */
-    async openPreviewTab() {
-        const pv = this.preview;
-        if (!pv?.kind) return;
+    openPreviewTab() {
+        if (this.preview?.kind) return this.openPreviewTabOf(this.preview.path);
+        return null;
+    }
+
+    /** A file's preview in a tab of its own (the row menu's), the same way. */
+    async openPreviewTabOf(path) {
+        const pv = { path };
         const w = window.open('about:blank', '_blank');
         if (w) w.opener = null;
         try {
@@ -363,6 +370,97 @@ class FileModel {
             t.done();
         }
     }
+
+    /**
+     * A path typed by the user, as a volume path: absolute as the guest sees it
+     * (under the root shown, e.g. /workspace/docs) or relative to the open folder.
+     * Null when it is outside what is shown.
+     */
+    volumePath(typed) {
+        const t = String(typed || '').trim().replace(/\/+$/, '');
+        let base;
+        let rest;
+        if (t.startsWith('/')) {
+            if (t !== this.root && !t.startsWith(`${this.root}/`)) return null;
+            base = this.top;
+            rest = t.slice(this.root.length);
+        } else {
+            base = this.path;
+            rest = t;
+        }
+        const parts = base === '/' ? [] : base.split('/').filter(Boolean);
+        const floor = this.top === '/' ? 0 : this.top.split('/').filter(Boolean).length;
+        for (const seg of rest.split('/')) {
+            if (!seg || seg === '.') continue;
+            if (seg === '..') { if (parts.length <= floor) return null; parts.pop(); } else parts.push(seg);
+        }
+        return `/${parts.join('/')}`;
+    }
+
+    /* Why `from` can't go to `to`, or null. */
+    async _whyNotMove(from, to) {
+        if (from === to) return 'it is already there';
+        if (to.startsWith(`${from}/`)) return 'a folder can\'t go inside itself';
+        if (this.links?.at(from)) return 'it is a linked folder: unlink it first (Delete unlinks), or rename the folder on your computer and link it again';
+        if (this.links?.links?.some((l) => l.path.startsWith(`${from}/`))) return 'a linked folder is inside it: unlink that first';
+        const there = await this.host.volumeList(this.volume, to).catch(() => null) !== null
+            || await this.host.volumeGetFile(this.volume, to).catch(() => null) !== null;
+        if (there) return `${this.shown(to)} already exists`;
+        return null;
+    }
+
+    /* Move or rename paths (pairs [from, to]); one problem each, the rest go on. */
+    async _move(pairs, verb) {
+        await this._withBusy(pairs.map(([from]) => from), `${verb}…`, async () => {
+            for (const [from, to] of pairs) {
+                const why = await this._whyNotMove(from, to);
+                if (why) { this.problem(`Could not ${verb} ${this.shown(from)}: ${why}.`); continue; }
+                try {
+                    await this.host.volumeRename(this.volume, from, to);
+                    const p = this.preview?.path;
+                    if (p === from || p?.startsWith(`${from}/`)) {
+                        this.preview.path = to + p.slice(from.length);
+                        this.preview.title = this.preview.title.replace(this.shown(from), this.shown(to));
+                        this.preview.url = null;
+                    }
+                } catch (e) {
+                    this.problem(`Could not ${verb} ${this.shown(from)}: ${e.message}`);
+                }
+            }
+        });
+        this.selected.clear();
+        await this.links?.sync().catch(() => {});
+        await this.refresh();
+    }
+
+    /** Rename a file or folder, asking for the new name. */
+    async rename(path) {
+        const old = path.slice(path.lastIndexOf('/') + 1);
+        const name = await askText(`Rename ${old}`, `A new name for ${this.shown(path)}, in the same folder.`, old, 'Rename');
+        if (!name || name === old) return;
+        if (name.includes('/') || name === '.' || name === '..') { this.problem(`“${name}” isn't a name: use Move to put it in another folder.`); return; }
+        await this._move([[path, join(parentOf(path), name)]], 'rename');
+    }
+
+    /** Move paths into a folder (asked for when not given), made if it isn't there. */
+    async moveTo(paths, dir = null) {
+        if (!paths.length) return;
+        if (dir === null) {
+            const what = paths.length === 1 ? this.shown(paths[0]) : `${paths.length} items`;
+            const typed = await askText(`Move ${paths.length === 1 ? paths[0].slice(paths[0].lastIndexOf('/') + 1) : `${paths.length} items`}`,
+                `The folder to move ${what} into: a path under ${this.root}, or one relative to this folder (.. is the folder above). It is made if it isn't there.`,
+                this.shown(this.path), 'Move');
+            if (!typed) return;
+            dir = this.volumePath(typed);
+            if (dir === null) { this.problem(`${typed} isn't under ${this.root}: files can only move within it.`); return; }
+        }
+        if (await this.host.volumeGetFile(this.volume, dir).catch(() => null) !== null) { this.problem(`${this.shown(dir)} is a file, not a folder.`); return; }
+        await this.host.volumeMkdir(this.volume, dir).catch(() => {});
+        await this._move(paths.map((p) => [p, join(dir, p.slice(p.lastIndexOf('/') + 1))]), 'move');
+    }
+
+    /** Move the ticked rows (asking where). */
+    moveSelected() { return this.moveTo([...this.selected].sort().map((n) => join(this.path, n))); }
 
     async delete(path) {
         const linkRoot = this.links?.at(path);

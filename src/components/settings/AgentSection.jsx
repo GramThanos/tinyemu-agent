@@ -4,8 +4,28 @@
  * the page running while an agent works. Number settings keep to their LIMITS.
  */
 
-import { KEEP_TEXT, keepAwake } from '../../app/settings.js';
+import { useState } from 'react';
+import { KEEP_TEXT, keepAwake, setSettings, settings } from '../../app/settings.js';
+import { askNotifications } from '../../app/messages.js';
 import { Check, NumberSetting } from './controls.jsx';
+
+/* Notices need the browser's permission, asked when they are turned on. */
+function NotifyToggle() {
+    const [perm, setPerm] = useState(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
+    const on = async (e) => {
+        const want = e.target.checked;
+        setSettings({ notify: want });
+        if (want) setPerm(await askNotifications());
+        else setPerm(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
+    };
+    return (
+        <label><input type="checkbox" checked={settings.notify} disabled={perm === 'unsupported'} onChange={on} /> Notify me when a chat
+            replies or asks me something while this page isn&apos;t in view
+            <span className="hint">{perm === 'unsupported' ? '(this browser has no notifications)'
+                : perm === 'denied' ? '(the browser blocks notifications for this site: allow them in its site settings)'
+                : '(a browser notification; click it to open the chat)'}</span></label>
+    );
+}
 
 export default function AgentSection() {
     const st = keepAwake.state();
@@ -19,6 +39,19 @@ export default function AgentSection() {
                 <label><Check k="pageFiles" /> In a VM, serve Read, Edit and Write of <code>/workspace</code> and
                     <code>/agent/skills</code> from the page, which is faster
                     <span className="hint">(off: those calls go through the VM, as for other paths)</span></label>
+                <NotifyToggle />
+            </div>
+            <h2>Images</h2>
+            <p className="hint">Images you attach to a message (PNG, JPEG, GIF, WebP) are always saved in the chat&apos;s
+                scratchpad folder. A model that takes images also gets to see them; whether one does is in Settings → Models,
+                each model&apos;s ⚙ (Claude&apos;s do, and others where their provider&apos;s list says so).</p>
+            <div className="toggles">
+                <label><Check k="sendImages" /> Send attached images to models that take them
+                    <span className="hint">(off: models only get their names and where they are, as for other files)</span></label>
+                <label>Shrink each to at most <NumberSetting k="imageMaxSide" size={5} step={64} /> pixels on its longer side
+                    <span className="hint">(smaller costs fewer tokens; 1568 is what Claude sees without shrinking them itself)</span></label>
+                <label>Send at most <NumberSetting k="imageMaxCount" size={3} /> images with one message
+                    <span className="hint">(the rest are still attached, by name)</span></label>
             </div>
             <h2>Agent</h2>
             <div className="toggles">

@@ -49,18 +49,25 @@ const DOCUMENT_KINDS = new Set(Object.values(DOCUMENTS));
 /** Whether a preview kind is a document drawn by a viewer (it has no text to show). */
 export const isDocumentKind = (kind) => DOCUMENT_KINDS.has(kind);
 
+/* Raster images, shown on a page of their own (imagePage). SVG is text: it has its own kind. */
+const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'ico', 'bmp']);
+
+/** Whether a preview kind has no text to show, so it opens rendered: a document or an image. */
+export const opensRendered = (kind) => kind === 'image' || isDocumentKind(kind);
+
 export const extOf = (path) => (/\.([a-z0-9]+)$/i.exec(path)?.[1] || '').toLowerCase();
 
 /** The type a workspace file is served as (Markdown: as the rendered page). */
 export const typeOf = (path) => TYPES[extOf(path)] || 'application/octet-stream';
 
 /**
- * What a file's preview is: 'html', 'markdown', 'svg', a document ('pdf',
- * 'docx', 'sheet', 'pptx'), or null (not previewed).
+ * What a file's preview is: 'html', 'markdown', 'svg', 'image', a document
+ * ('pdf', 'docx', 'sheet', 'pptx'), or null (not previewed).
  */
 export function previewKind(path) {
     const e = extOf(path);
     if (DOCUMENTS[e]) return DOCUMENTS[e];
+    if (IMAGES.has(e)) return 'image';
     if (e === 'html' || e === 'htm') return 'html';
     if (e === 'md' || e === 'markdown') return 'markdown';
     if (e === 'svg') return 'svg';
@@ -72,7 +79,8 @@ export function previewKind(path) {
  * document's origin opaque. HTML may run its own scripts and load from the web
  * (a page the agent made may use a library from a CDN); Markdown runs nothing;
  * a document's viewer runs only what its page carries as data: URLs, and loads
- * nothing from the network.
+ * nothing from the network; an image's page runs nothing and loads only its
+ * image, a data: URL.
  */
 export function previewHeaders(kind, type) {
     const common = {
@@ -81,7 +89,9 @@ export function previewHeaders(kind, type) {
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
     };
-    const csp = kind === 'markdown'
+    const csp = kind === 'image'
+        ? "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+        : kind === 'markdown'
         ? "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src data: https: http:; "
           + "style-src 'unsafe-inline'; font-src data:; media-src data:"
         : isDocumentKind(kind)
@@ -150,6 +160,18 @@ export function dataUrl(bytes, type) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+/* highlight.js's classes (src/app/highlight.js), for light and dark: the page's own are in styles.css. */
+const CODE_COLOURS = `
+ .hljs-comment, .hljs-quote { color: light-dark(#6a737d, #8b949e); font-style: italic; }
+ .hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-template-tag, .hljs-type { color: light-dark(#d73a49, #ff7b72); }
+ .hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string { color: light-dark(#032f62, #a5d6ff); }
+ .hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_ { color: light-dark(#005cc5, #79c0ff); }
+ .hljs-title, .hljs-section, .hljs-title.function_, .hljs-title.class_ { color: light-dark(#6f42c1, #d2a8ff); }
+ .hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-id, .hljs-selector-class, .hljs-name { color: light-dark(#22863a, #7ee787); }
+ .hljs-built_in, .hljs-meta, .hljs-variable, .hljs-template-variable, .hljs-params { color: light-dark(#e36209, #ffa657); }
+ .hljs-deletion { color: light-dark(#b31d28, #ffa198); }
+ .hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: bold; }`;
+
 /** The page around rendered Markdown. */
 export function markdownPage(title, bodyHtml) {
     return `<!DOCTYPE html>
@@ -163,8 +185,32 @@ export function markdownPage(title, bodyHtml) {
  code { background: #8881; padding: .1em .3em; border-radius: 4px; } pre code { background: none; padding: 0; }
  table { border-collapse: collapse; } th, td { border: 1px solid #8886; padding: .3rem .6rem; }
  img { max-width: 100%; } blockquote { margin: 0; padding-left: 1rem; border-left: 3px solid #8886; color: #888; }
+${CODE_COLOURS}
 </style></head><body>
 ${bodyHtml}
+</body></html>`;
+}
+
+/**
+ * The page that shows an image: fitted to the window (never enlarged), on a
+ * checkerboard so transparency shows. A click switches between fitted and
+ * actual size, with no script: the image is a checkbox's label.
+ */
+export function imagePage(title, bytes, type) {
+    return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<style>
+ :root { color-scheme: light dark; background: Canvas; }
+ body { margin: 0; min-height: 100vh; display: flex; }
+ #full { position: absolute; opacity: 0; pointer-events: none; }
+ label { margin: auto; cursor: zoom-in; line-height: 0; }   /* auto margins: a large image scrolls from its edge */
+ img { display: block; max-width: 100vw; max-height: 100vh;
+   background: repeating-conic-gradient(#8883 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+ #full:checked + label { cursor: zoom-out; }
+ #full:checked + label img { max-width: none; max-height: none; }
+</style></head><body>
+<input type="checkbox" id="full"><label for="full"><img alt="${esc(title)}" src="${dataUrl(bytes, type)}"></label>
 </body></html>`;
 }
 

@@ -32,6 +32,8 @@ export const LIMITS = {
     debateMaxRounds: [DEBATE_MAX_ROUNDS, 1, 50], // a debate's rounds at most (every agent speaks once a round)
     toolOutputMax: [30000, 1000, 2000000],       // characters of one tool result the model gets
     idlePauseMin: [10, 0, 1440],                 // a VM nobody works in is paused after this; 0: never
+    imageMaxSide: [1568, 256, 8000],             // an image sent to a model is shrunk to this many pixels on its longer side
+    imageMaxCount: [8, 1, 20],                   // images sent with one message, at most
     ...CONTEXT_LIMITS,                           // Settings → Context Engineering's numbers
 };
 export const SETTINGS_DEFAULT = {
@@ -42,6 +44,8 @@ export const SETTINGS_DEFAULT = {
     wakeLock: true,       // a Screen Wake Lock while a turn runs
     keepAudio: false,     // a quiet tone while a turn runs, so the tab isn't frozen (js/keepAwake.js)
     subAutoDelete: false, // a sub-agent's chat is deleted once it finished its task (chatOps.removeFinishedSub)
+    notify: false,        // a browser notice when a chat replies or asks while the page isn't in view (src/app/messages.js)
+    sendImages: true,     // attached images go to models that take them (src/app/attachments.js imagesFor)
     contextWindow: null,
     ...CONTEXT_DEFAULTS,  // Settings → Context Engineering (js/context.js)
     systemPrompt: null,   // before modes: the edited prompt, moved into the build mode once (src/app/modes.js)
@@ -139,6 +143,7 @@ export const TOOL_HINTS = {
     todo_write: 'keep a to-do list you see above the message box',
     todo_read: 'read its to-do list back',
     scratchpad: 'notes that survive compaction (offered while Settings → Context Engineering turns it on)',
+    attachments: 'list the files you attached to messages in the chat',
 };
 /* A tool's own number settings, shown under its toggle: [text before, key, text after]. */
 export const TOOL_OPTIONS = {

@@ -12,7 +12,7 @@
  * A model the user added by its id (`added: true`) is one the listing doesn't have
  * (a new, hidden or fine-tuned one): listing again keeps it.
  * `modelSettings` is the user's own per model, by id, over what was listed: { label,
- * contextWindow, maxOutput, temperature, extraBody } (Settings → Models' ⚙), kept when
+ * contextWindow, maxOutput, temperature, images, extraBody } (Settings → Models' ⚙), kept when
  * the list is fetched again. `extraBody` is fields of the user's own added to each
  * request (./extraBody.js): the provider's, with the model's merged over it.
  *
@@ -73,6 +73,9 @@ export function modelSettingsShape(s) {
         if (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max) continue;
         out[k] = k === 'temperature' ? Math.round(n * 100) / 100 : Math.round(n);
     }
+    // Whether it takes images: true or false; anything else is "as listed".
+    const images = s.images === 'on' ? true : s.images === 'off' ? false : s.images;
+    if (typeof images === 'boolean') out.images = images;
     const extra = extraBodyShape(s.extraBody);
     if (extra) out.extraBody = extra;
     return Object.keys(out).length ? out : null;
@@ -80,11 +83,12 @@ export function modelSettingsShape(s) {
 
 /**
  * What a provider is loaded with for one model: the user's settings over the
- * listing. { contextWindow, maxOutput, temperature, windowSet, tokenField, extraBody }.
+ * listing. { contextWindow, maxOutput, temperature, windowSet, tokenField, images, extraBody }.
  */
 export function modelTuning(cfg, modelId) {
     const s = cfg?.modelSettings?.[modelId] || {};
-    const listed = cfg?.models?.find((m) => m.id === modelId)?.contextWindow ?? null;
+    const model = cfg?.models?.find((m) => m.id === modelId);
+    const listed = model?.contextWindow ?? null;
     return {
         contextWindow: s.contextWindow ?? listed,
         maxOutput: s.maxOutput ?? null,
@@ -93,13 +97,28 @@ export function modelTuning(cfg, modelId) {
         // OpenAI's own API takes max_completion_tokens (its reasoning models refuse max_tokens).
         tokenField: cfg?.type === 'openai' ? 'max_completion_tokens' : 'max_tokens',
         extraBody: takesExtraBody(cfg) ? mergeExtraBody(cfg.extraBody ?? null, s.extraBody ?? null) : null,
+        images: modelTakesImages(cfg, modelId),
     };
 }
 
 const modelShape = (m) => (m && typeof m.id === 'string' && m.id.trim()
     ? { id: m.id, label: typeof m.label === 'string' ? m.label : m.id, contextWindow: Number.isInteger(m.contextWindow) ? m.contextWindow : null,
+        ...(typeof m.vision === 'boolean' ? { vision: m.vision } : {}),
         ...(m.added === true ? { added: true } : {}) }
     : null);
+
+/**
+ * Whether a model takes images: the user's setting (Settings → Models' ⚙), else what
+ * the listing said, else no (an in-browser model never). Claude's listing says yes.
+ */
+export function modelTakesImages(cfg, modelId) {
+    if (typeOf(cfg)?.kind === 'webllm') return false;
+    const own = cfg?.modelSettings?.[modelId]?.images;
+    if (typeof own === 'boolean') return own;
+    const listed = cfg?.models?.find((m) => m.id === modelId)?.vision;
+    if (typeof listed === 'boolean') return listed;
+    return typeOf(cfg)?.kind === 'claude';
+}
 
 /** Whether a provider takes models by id beyond its listing (an in-browser model needs a build of its own). */
 export const canAddModels = (cfg) => !!typeOf(cfg) && typeOf(cfg).kind !== 'webllm';

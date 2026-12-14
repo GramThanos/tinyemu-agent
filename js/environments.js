@@ -33,6 +33,7 @@
 import { GuestBridge, SCRATCHPADS, SCRATCHPADS_IN, VOLUME, WORKSPACE, WORKSPACE_VOLUME } from './GuestBridge.js';
 import { createTools } from './tools.js';
 import { createJsBash } from './bashjs.js';
+import { createLineConsole } from './lineConsole.js';
 import { SKILLS_DIR, SKILLS_VOLUME } from './skills.js';
 import { bridgeKey, envFromKey, skillsMirrorKey, snapshotKey } from './projects.js';
 import { pauses } from './pause.js';
@@ -152,6 +153,7 @@ export class Environment {
         this._starting = null;
         this._listeners = new Set();
         this.tools = this._makeTools();
+        if (this.kind === 'bashjs') this._makeConsole();
     }
 
     get project() { return this.owner.project; }
@@ -199,6 +201,8 @@ export class Environment {
             todos: host.todos || null,
             // Each agent's scratchpad, kept by the page (js/context.js).
             notes: host.notes || null,
+            // The files attached to each chat (js/attachments.js), kept by the page.
+            attachments: host.attachments || null,
             files,
         };
         if (this.kind === 'bashjs') {
@@ -220,6 +224,38 @@ export class Environment {
             },
         };
         return createTools(bridge, { ...common, sync: () => host.sync(this) });
+    }
+
+    /*
+     * bash.js's console (js/lineConsole.js): the page's terminal edits a line,
+     * which runs in a bash.js shell of the console's own, so it never moves a
+     * chat's shell. It runs as a tool call would (the project's variables, linked
+     * folders synced before and after), with no timeout: Ctrl-C stops it.
+     */
+    _makeConsole() {
+        const host = this.pool.host;
+        const emit = (text) => {
+            this.console = (this.console + text).slice(-TERM_KEEP);
+            for (const fn of this._listeners) { try { fn('console', this, text); } catch { /* ignore */ } }
+        };
+        this.lineConsole = createLineConsole({
+            write: emit,
+            cols: () => this.consoleSize?.cols,
+            banner: 'bash.js: a shell of its own, in the page (its builtins, its utilities and python; no programs).\n',
+            run: async ({ command, cwd, signal, onOutput }) => {
+                await host.sync?.(this);
+                try {
+                    // The runner of the moment: a fresh boot makes a new one.
+                    return await this.jsBash.run({
+                        command, shell: '__console', cwd, signal, onOutput,
+                        env: Object.fromEntries(this.project.envVars || []), timeoutMs: 2 ** 31 - 1,
+                    });
+                } finally {
+                    await host.sync?.(this);
+                    this._emit('consoleRan');
+                }
+            },
+        });
     }
 
     /** Tools for one chat: its own shell. */
@@ -400,8 +436,11 @@ export class Environment {
 
     _log(text) { this.pool._emit('note', this, text); }
 
-    /** Type on the VM's console. */
-    sendInput(text) { this.vm?.sendInput(text); }
+    /** Type on the console: the VM's, or bash.js's line editor. */
+    sendInput(text) {
+        if (this.lineConsole) this.lineConsole.input(text);
+        else this.vm?.sendInput(text);
+    }
 
     /**
      * The console's size changed (the page's terminal was fitted): the guest's tty
@@ -531,6 +570,7 @@ export class Environment {
                 await this.pool.host.snapshots.delete(this.snapshotKey).catch(() => {});
                 this.saved = null;
             }
+            this.lineConsole?.stop();         // the console's command, in the runner going away
             this.jsBash?.dispose?.();         // and a new Python
             this.tools = this._makeTools();   // new shells
             this._set(this.kind === 'bashjs' ? 'ready' : 'off');

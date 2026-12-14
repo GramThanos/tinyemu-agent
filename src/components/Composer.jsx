@@ -23,6 +23,8 @@ import { showPanel } from '../app/layout.js';
 import AskForm from './AskForm.jsx';
 import Todos from './Todos.jsx';
 import Icon from './Icon.jsx';
+import { attach, unattach } from '../app/attachments.js';
+import { humanSize } from '../../js/attachments.js';
 
 const PROMPT_HINT = 'Ask the agent to do something. Enter sends, Shift+Enter adds a line, @ picks a skill.';
 const MENTION_MAX = 8;
@@ -219,6 +221,28 @@ export default function Composer() {
     const setDraft = (v) => { s.draft = v; emit('composer'); };
 
     const send = () => { setMention(null); sendPrompt(); };
+
+    // Files dropped or pasted on the box are attached to the next message.
+    const pick = useRef(null);
+    const [dropping, setDropping] = useState(false);
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    const dropProps = sub ? {} : {
+        onDragOver: (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); setDropping(true); },
+        onDragLeave: () => setDropping(false),
+        onDrop: (e) => {
+            setDropping(false);
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            attach(s, [...e.dataTransfer.files]);
+        },
+        onPaste: (e) => {
+            const list = [...(e.clipboardData?.files || [])];
+            if (!list.length) return;
+            e.preventDefault();
+            attach(s, list);
+        },
+    };
     const onKeyDown = (e) => {
         // The @ list takes the arrows, Enter, Tab and Escape while it shows.
         if (mention && !e.nativeEvent.isComposing) {
@@ -230,13 +254,13 @@ export default function Composer() {
             else mine = false;
             if (mine) { e.preventDefault(); e.stopPropagation(); return; }
         }
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!s.running || s.draft.trim()) send(); }
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!s.running || s.draft.trim() || s.attachments?.length) send(); }
         // Escape stops a turn even with a message typed (which would make the button Append).
         if (e.key === 'Escape' && s.running) { e.preventDefault(); s.running.abort(); }
     };
 
     // During a turn, a typed message goes to the agent at its next step.
-    const appending = !!s.running?.turn && !asking && !!s.draft.trim();
+    const appending = !!s.running?.turn && !asking && (!!s.draft.trim() || !!s.attachments?.length);
     const sendTitle = appending ? 'Give the agent this message at its next step, without stopping it'
         : s.running ? (sub ? 'Stop this sub-agent; the main agent gets "stopped" as its result' : 'Stop (Esc)') : 'Send (Enter)';
     const placeholder = sub
@@ -244,7 +268,7 @@ export default function Composer() {
         : usable ? PROMPT_HINT : 'Set up a model first: Settings → Models.';
     return (
         <form id="chat" onSubmit={(e) => { e.preventDefault(); send(); }}>
-            <div className="composer">
+            <div className={`composer${dropping ? ' dropping' : ''}`} {...dropProps}>
                 <Todos c={c} />
                 {asking && <AskForm key={s.asks[0].key} s={s} />}
                 <textarea id="prompt" ref={box} rows={2} placeholder={placeholder} hidden={asking} disabled={!usable}
@@ -257,6 +281,16 @@ export default function Composer() {
                     onClick={findMentions}
                     onBlur={() => setTimeout(() => { if (document.activeElement !== box.current) setMention(null); }, 100)} />
                 {mention && <Mentions m={mention} pick={pickMention} />}
+                {!!s.attachments?.length && (
+                    <div className="attachments" aria-label="Attached to your next message">
+                        {s.attachments.map((a) => (
+                            <span key={a.name} className={`attachment${a.saving ? ' saving' : ''}`} title={a.path || 'saving…'}>
+                                <Icon name="attach" size={12} />{a.name}<span className="meta">{a.saving ? 'saving…' : humanSize(a.size)}</span>
+                                <button type="button" aria-label={`Remove ${a.name}`} title="Remove it (its file is deleted)" onClick={() => unattach(s, a)}><Icon name="close" size={12} /></button>
+                            </span>
+                        ))}
+                    </div>
+                )}
                 <div className="cbarline">
                     {/* A chat's model and environment change between turns, not during one. */}
                     <ModeChip c={c} disabled={sub || !!s.running} />
@@ -264,8 +298,15 @@ export default function Composer() {
                     <ModelChip c={c} disabled={sub || !!s.running} />
                     <Effort c={c} disabled={sub} />
                     <span className="spacer" />
+                    {/* Together, on the right, also when the bar wraps. */}
+                    <span className="csend">
+                    <button type="button" id="attachBtn" disabled={sub || !usable} onClick={() => pick.current?.click()}
+                        title="Attach files to your message (or drop or paste them here): they are saved in the chat's scratchpad folder, for the agent to read; images also go to a model that takes them"
+                        aria-label="Attach files"><Icon name="attach" /></button>
+                    <input ref={pick} type="file" multiple hidden onChange={(e) => { attach(s, [...e.target.files]); e.target.value = ''; }} />
                     <button id="send" disabled={sub ? !s.running : !usable} title={sendTitle} aria-label={sendTitle}
                         className={s.running ? (appending ? 'append' : 'stop') : ''}>{s.running ? (appending ? 'Append' : <Icon name="stop" />) : <Icon name="send" />}</button>
+                    </span>
                 </div>
             </div>
         </form>

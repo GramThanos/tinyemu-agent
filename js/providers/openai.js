@@ -136,7 +136,18 @@ function contextWindowOf(m) {
     return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-/** The chat models a provider lists, as [{ id, label, contextWindow }], sorted by id. */
+/* Whether a listed model takes images, where the listing says (OpenRouter's
+ * architecture.input_modalities, a few servers' capabilities); null when it doesn't. */
+export function visionOf(m) {
+    const mods = m.architecture?.input_modalities ?? m.input_modalities ?? m.modalities?.input;
+    if (Array.isArray(mods)) return mods.includes('image');
+    const caps = m.capabilities;
+    if (Array.isArray(caps)) return caps.includes('vision') || caps.includes('image_input') ? true : null;
+    if (caps && typeof caps === 'object' && typeof (caps.vision ?? caps.image_input) === 'boolean') return caps.vision ?? caps.image_input;
+    return null;
+}
+
+/** The chat models a provider lists, as [{ id, label, contextWindow, vision }], sorted by id. */
 export async function listOpenAIModels({ baseURL, apiKey, signal, extraHeaders = {} }) {
     const r = await fetch(`${baseURL}/models`, { headers: headers(apiKey, extraHeaders), signal });
     const text = await r.text();
@@ -144,7 +155,7 @@ export async function listOpenAIModels({ baseURL, apiKey, signal, extraHeaders =
     const data = JSON.parse(text).data || [];
     return data
         // Gemini lists "models/gemini-...", and takes the name without the prefix.
-        .map((m) => ({ id: String(m.id).replace(/^models\//, ''), label: m.display_name || m.name, contextWindow: contextWindowOf(m) }))
+        .map((m) => ({ id: String(m.id).replace(/^models\//, ''), label: m.display_name || m.name, contextWindow: contextWindowOf(m), vision: visionOf(m) }))
         .filter((m) => !NOT_CHAT.test(m.id))
         .map((m) => ({ ...m, label: m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id }))
         .sort((a, b) => a.id.localeCompare(b.id));
@@ -300,6 +311,7 @@ export class OpenAICompatProvider {
         this.temperature = Number.isFinite(t.temperature) ? t.temperature : null;
         if (t.tokenField) this.tokenField = t.tokenField;
         this.extraBody = t.extraBody ?? null;
+        this.images = !!t.images;
     }
 
     /** A new conversation with the same model and server, for a sub-agent or a compaction. */
@@ -320,6 +332,11 @@ export class OpenAICompatProvider {
             const turn = turns[i];
             if (m.role === 'tool') { out.push({ role: 'result', text: String(m.content ?? ''), turn }); return; }
             if (typeof m.content === 'string' && m.content) out.push({ role: m.role, text: m.content, turn });
+            else if (Array.isArray(m.content)) {
+                // A message with images: its text, and a mark for each image.
+                const text = m.content.map((p) => (p.type === 'text' ? p.text : p.type === 'image_url' ? '[an image]' : '')).filter(Boolean).join('\n');
+                if (text) out.push({ role: m.role, text, turn });
+            }
             for (const c of m.tool_calls || []) out.push({ role: 'call', text: `${c.function?.name} ${c.function?.arguments || ''}`, turn });
         });
         return out;
@@ -340,6 +357,12 @@ export class OpenAICompatProvider {
 
     /** Clear old tool results in place (history.clearToolResults). */
     clearToolResults(opts) { return history.clearToolResults(this.messages, TURNS, opts); }
+
+    /** Where the history ends now, as its exported messages count (a rollback goes back to it). */
+    historyMark() { return this.messages.length - 1; }
+
+    /** Cut the history back to a mark (the system prompt stays): what came after goes. */
+    truncateHistory(mark) { this.messages = this.messages.slice(0, 1 + Math.max(0, mark)); }
 
     /** The history less the system prompt, as plain JSON, for the page's log export. */
     exportHistory() { return { format: 'openai', messages: structuredClone(this.messages.slice(1)) }; }
@@ -364,7 +387,11 @@ export class OpenAICompatProvider {
         });
     }
 
-    addUser(text) { this.messages.push({ role: 'user', content: text }); }
+    /* Images (a model that accepts them) as image_url parts with data: URLs, after the text. */
+    addUser(text, images = []) {
+        const pics = this.images ? (images || []).map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mediaType};base64,${i.data}` } })) : [];
+        this.messages.push({ role: 'user', content: pics.length ? [{ type: 'text', text }, ...pics] : text });
+    }
 
     addToolResults(results) {
         for (const r of results) {

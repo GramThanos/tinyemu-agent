@@ -31,6 +31,7 @@ import { pickName, pickOf } from './models.js';
 import { mcpTools } from './mcpServers.js';
 import { addMessage } from './sessions.js';
 import { askUser, debate, delegate, notes, todos } from './agents.js';
+import { attachmentsHost } from './attachments.js';
 import { debaterMode, modeOf, policyOf, subMode } from './modes.js';
 
 /* ---- skills: one library for every project, held by the page (js/volumes.js);
@@ -139,6 +140,7 @@ export const pool = new EnvironmentPool({
     extraTools: () => mcpTools(),
     todos: { get: (ctx) => todos.get(ctx), set: (ctx, list) => todos.set(ctx, list) },
     notes: { get: (ctx) => notes.get(ctx), set: (ctx, text) => notes.set(ctx, text) },
+    attachments: { list: (ctx) => attachmentsHost.list(ctx) },
     writeGuestEnv: (env) => writeGuestEnv(env),
     noteBoot(env) {
         const secs = recordBoot(env);
@@ -166,6 +168,12 @@ pool.on((what, env, extra) => {
         // A note about an environment goes to the open chat when it uses that one.
         if (S.chat && envOf(S.chat) === env) addMessage('note', extra);
         else console.info('[env]', extra);
+        return;
+    }
+    if (what === 'consoleRan') {
+        // A command typed in bash.js's console may have changed the files shown (files.js
+        // imports this module, so it is fetched, not imported).
+        import('./files.js').then(({ files }) => { if (files.project?.id === env.project.id) files.refresh(); });
         return;
     }
     if (what === 'status' && env.status === 'failed' && S.chat && envOf(S.chat) === env) {

@@ -129,7 +129,7 @@ function tinyemuAgent() {
                 ['jsLab', join(DEPS, 'jsLab', 'LICENSE')], ['bash.js', join(DEPS, 'bash.js', 'LICENSE')],
                 ['react', mod('react')], ['react-dom', mod('react-dom')], ['scheduler', mod('scheduler')],
                 ['xterm', mod('@xterm/xterm')], ['xterm-addon-fit', mod('@xterm/addon-fit')], ['showdown', mod('showdown')],
-                ['pixelarticons', mod('pixelarticons')],
+                ['pixelarticons', mod('pixelarticons')], ['highlight.js', mod('highlight.js')],
                 // The document viewers' libraries (src/viewers/), carried into previews.
                 ['pdfjs-dist', mod('pdfjs-dist')], ['docx-preview', mod('docx-preview')],
                 ['jszip', join(ROOT, 'node_modules', 'jszip', 'LICENSE.markdown')], ['xlsx', mod('xlsx')],

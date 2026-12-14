@@ -31,6 +31,9 @@ import {
 import { addUsage, countTool, ensureChatShape, logExchange } from './stats.js';
 import { choose, openSettings } from './dialogs.js';
 import { announceIdle, ownsChat, projectIdOf } from './tabs.js';
+import { imagesFor, takeAttachments } from './attachments.js';
+import { notifyChat } from './messages.js';
+import { attachmentsNote } from '../../js/attachments.js';
 
 /* The chat a tool call's ctx (or a sub-agent's) belongs to. */
 const chatOfCtx = (ctx) => chatById(ctx?.meta?.chatId);
@@ -230,10 +233,20 @@ export function buildAgent(s, provider, label, { quiet = false, keepPending = fa
             how = `This chat's earlier messages were with ${c.model || 'another kind of model'}, which keeps them in `
                 + 'another format, so this model starts without them.';
         }
+    } else if (c.restoreText) {
+        how = 'It carries on from this chat, told to the model again.';
     } else if (c.events.some((e) => e.k === 'user')) {
         how = 'This chat\'s earlier messages were not saved with it, so the model starts without them.';
     }
     if (restored && !keepPending) s.agent.closePending();
+    // A model that couldn't take the history starts afresh: earlier marks mean nothing to it.
+    if (!restored && c.events.length) c.histEpoch = (c.histEpoch || 0) + 1;
+    // A fork whose history couldn't be cut is told it again, once (src/app/messages.js).
+    if (c.restoreText) {
+        try { s.agent.rewind(null, c.restoreText); } catch { /* starts without it */ }
+        delete c.restoreText;
+        saveChatSoon(c, 0);
+    }
     c.model = label;
     logExchange(c, { agent: 'main', type: 'start', model: label, kind: provider.kind ?? null, system: currentSystem(c), tools: s.agent.tools.defs.map((d) => d.name) });
     if (!quiet) inSession(s, () => addMessage('note', `Connected to ${label}. ${how}`));
@@ -288,18 +301,20 @@ async function expandText(s, text) {
 
 /* Messages typed while the agent works, by queue id: each shows at the bottom of
  * the chat until the agent takes it, at its next step. */
-function addQueued(s, id, text) {
+function addQueued(s, id, text, files = null) {
     const sent = Date.now();
     s.queued.set(id, {
-        id, text, sent,
+        id, text, sent, files,
         // Taken by the agent: it becomes an ordinary message, where the chat is now.
         deliver() {
             s.queued.delete(id);
             const now = Date.now();
             inSession(s, () => {
-                setStat(addMessage('user', text), stampText(sent), `Sent ${new Date(sent).toLocaleString()}, while the agent worked; `
+                const it = addMessage('user', text);
+                setStat(it, stampText(sent), `Sent ${new Date(sent).toLocaleString()}, while the agent worked; `
                     + `it took the message at ${new Date(now).toLocaleTimeString()}`);
-                recordChat({ k: 'user', text, at: sent, took: now });
+                it.ev = recordChat({ k: 'user', text, at: sent, took: now, ...(files?.length ? { files } : {}) });
+                it.files = it.ev.files;
             });
         },
         remove() { s.queued.delete(id); touch(null, s); },
@@ -307,6 +322,7 @@ function addQueued(s, id, text) {
             if (!s.agent?.unqueue(id)) return;
             s.queued.delete(id);
             if (!s.draft.trim()) s.draft = text;
+            if (files?.length) s.attachments = [...(s.attachments || []), ...files];
             touch(null, s);
             emit('composer');
             changed();
@@ -316,10 +332,19 @@ function addQueued(s, id, text) {
     touch(null, s);
 }
 
-async function appendPrompt(s, text) {
+/* The attached images the chat's model gets to see: none when it takes no images or
+ * Settings says not to send them (src/app/attachments.js imagesFor). */
+async function imagesOf(s, files) {
+    if (!settings.sendImages || !s.agent?.provider.images || !files?.length) return [];
+    return imagesFor(s.chat, files);
+}
+const shownNames = (images) => new Set(images.map((i) => i.name));
+
+async function appendPrompt(s, text, files = null) {
     const expanded = await expandText(s, text);
-    if (!s.running?.turn) { await startTurn(s, text, expanded); return; }   // the turn ended meanwhile
-    addQueued(s, s.agent.queue(expanded), text);
+    if (!s.running?.turn) { await startTurn(s, text, expanded, files); return; }   // the turn ended meanwhile
+    const images = await imagesOf(s, files);
+    addQueued(s, s.agent.queue(expanded + attachmentsNote(files, shownNames(images)), images), text, files);
 }
 
 /* Buttons for a turn that stopped short. Retrying sends the same request again;
@@ -362,6 +387,11 @@ export async function runTurn(s, work) {
     } finally {
         inSession(s, hideWaiting);
         aborted ||= ctl.signal.aborted;
+        // A notice, if you asked for them and look elsewhere (src/app/messages.js).
+        if (!aborted) {
+            const last = [...c.events].reverse().find((e) => e.k === 'assistant' || e.k === 'problem');
+            notifyChat(c, last?.k === 'assistant' ? last.text : last?.text ? `Stopped: ${last.text}` : 'The agent finished.');
+        }
         s.running = null;
         env.workEnd(c.id);
         c.turn = null;
@@ -373,7 +403,11 @@ export async function runTurn(s, work) {
         if (left.length) {
             const texts = left.map((p) => s.queued.get(p.id)?.text ?? p.text);
             if (aborted) {
-                for (const p of left) s.queued.get(p.id)?.remove();
+                for (const p of left) {
+                    const q = s.queued.get(p.id);
+                    if (q?.files?.length) s.attachments = [...(s.attachments || []), ...q.files];
+                    q?.remove();
+                }
                 s.draft = [texts.join('\n\n'), s.draft.trim()].filter(Boolean).join('\n\n');
                 emit('composer');
                 inSession(s, () => addMessage('note', 'The messages you sent while it worked are back in the box; send them when you are ready.'));
@@ -390,11 +424,24 @@ export async function runTurn(s, work) {
     }
 }
 
-export async function startTurn(s, shown, expanded = null) {
+/**
+ * A message that starts a turn: drawn, recorded with where the model's history
+ * stands (its mark, for a rollback: js/rewind.js) and its attachments, then sent.
+ */
+export async function startTurn(s, shown, expanded = null, files = null) {
     const sent = Date.now();
+    const c = s.chat;
+    let mark = null;
+    try { mark = s.agent?.provider.historyMark?.() ?? null; } catch { /* no rollback to here */ }
     inSession(s, () => {
-        setStat(addMessage('user', shown), stampText(sent), `Sent ${new Date(sent).toLocaleString()}`);
-        recordChat({ k: 'user', text: shown, at: sent });
+        const it = addMessage('user', shown);
+        setStat(it, stampText(sent), `Sent ${new Date(sent).toLocaleString()}`);
+        it.ev = recordChat({
+            k: 'user', text: shown, at: sent,
+            ...(files?.length ? { files } : {}),
+            ...(Number.isInteger(mark) ? { hist: { mark, epoch: c.histEpoch || 0 } } : {}),
+        });
+        it.files = it.ev.files;
     });
     s.scrollToEnd = true;   // what you sent, and the reply after it
     dropWelcome(s);
@@ -409,7 +456,8 @@ export async function startTurn(s, shown, expanded = null) {
         // the agent (or the user) may have left them, for a compaction to carry.
         await ensureScratchpad(s.chat);
         await refreshNotes(s.chat);
-        return s.agent.send(expanded ?? await expandText(s, shown), signal);
+        const images = await imagesOf(s, files);
+        return s.agent.send((expanded ?? await expandText(s, shown)) + attachmentsNote(files, shownNames(images)), signal, images);
     });
 }
 
@@ -431,11 +479,17 @@ export async function sendPrompt() {
     const text = s.draft.trim();
     if (c.kind === 'sub') { s.running?.abort(); return; }
     if (s.running) {
-        if (s.running.turn && text) { takeDraft(s); appendPrompt(s, text); return; }
+        if (s.running.turn && (text || s.attachments?.length)) {
+            const files = takeAttachments(s);
+            if (!files) { inSession(s, () => addMessage('note', 'An attachment is still being saved: send again in a moment.')); return; }
+            takeDraft(s);
+            appendPrompt(s, text || '(attached files)', files);
+            return;
+        }
         s.running.abort();
         return;
     }
-    if (!text) return;
+    if (!text && !s.attachments?.length) return;
     if (!ownsChat(c)) {
         addMessage('problem', 'This project is open in another tab, which runs its agents: send from there, or press Use it here above the message box.');
         return;
@@ -446,8 +500,10 @@ export async function sendPrompt() {
         return;
     }
     if (s.running) return;   // a resumed turn started meanwhile
+    const files = takeAttachments(s);
+    if (!files) { inSession(s, () => addMessage('note', 'An attachment is still being saved: send again in a moment.')); return; }
     takeDraft(s);
-    await startTurn(s, text);
+    await startTurn(s, text || (files.length === 1 ? `(attached ${files[0].name})` : `(attached ${files.length} files)`), null, files);
 }
 
 export async function compactNow() {
@@ -502,6 +558,7 @@ export function askUser(questions, ctx) {
     const s = sessionOf(c);
     return new Promise((resolve, reject) => {
         const item = { key: ++askSeq, questions, callId: ctx.callId };
+        notifyChat(mainChatOf(c) || c, `The agent asks you: ${questions[0]?.question || 'a question'}`);
         const done = () => {
             ctx.signal?.removeEventListener('abort', onAbort);
             s.asks = s.asks.filter((x) => x !== item);

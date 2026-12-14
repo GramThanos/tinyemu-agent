@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { addModel, applyListing, canAddModels, listModels, MODEL_LIMITS, removeModel, PROVIDER_TYPES, providerShape, takesExtraBody, typeOf } from '../../../js/providerStore.js';
+import { addModel, applyListing, canAddModels, listModels, MODEL_LIMITS, removeModel, PROVIDER_TYPES, providerShape, takesExtraBody, typeOf, modelTakesImages } from '../../../js/providerStore.js';
 import { EXTRA_BODY_VARS, parseExtraBody } from '../../../js/extraBody.js';
 import { hasWebGPU } from '../../../js/providers/webllm.js';
 import { S, short } from '../../app/state.js';
@@ -33,7 +33,9 @@ const extraError = (text) => { try { parseExtraBody(text); return ''; } catch (e
 function ModelSettings({ p, m, kind, onClose }) {
     const own = p.modelSettings?.[m.id] || {};
     const [v, setV] = useState({ label: own.label ?? '', contextWindow: own.contextWindow ?? '', maxOutput: own.maxOutput ?? '',
-        temperature: own.temperature ?? '', extraBody: extraText(own.extraBody) });
+        temperature: own.temperature ?? '', images: own.images === true ? 'on' : own.images === false ? 'off' : '', extraBody: extraText(own.extraBody) });
+    // What the listing says about images, for the "as listed" choice.
+    const listed = kind === 'claude' ? true : typeof m.vision === 'boolean' ? m.vision : null;
     const [note, setNote] = useState('');
     const extraBad = kind === 'webllm' ? '' : extraError(v.extraBody);
     const bad = Object.entries(MODEL_LIMITS).filter(([k, [min, max]]) => {
@@ -56,7 +58,7 @@ function ModelSettings({ p, m, kind, onClose }) {
     };
     const reset = () => {
         setModelSettings(p, m.id, null);
-        setV({ label: '', contextWindow: '', maxOutput: '', temperature: '', extraBody: '' });
+        setV({ label: '', contextWindow: '', maxOutput: '', temperature: '', images: '', extraBody: '' });
         setNote('Back to what the provider says.');
     };
     return (
@@ -68,6 +70,17 @@ function ModelSettings({ p, m, kind, onClose }) {
                 'tokens a reply may take, thinking included')}
             {kind !== 'claude' && field('temperature', 'Temperature', { type: 'number', min: 0, max: 2, step: 0.1, placeholder: kind === 'webllm' ? '0.2' : 'server default' },
                 '0 to 2; some reasoning models refuse it')}
+            {kind !== 'webllm' && (
+                <label>
+                    <span>Images</span>
+                    <select value={v.images} onChange={(e) => { setV({ ...v, images: e.target.value }); setNote(''); }}>
+                        <option value="">{`As listed: ${listed === true ? 'takes images' : listed === false ? 'text only' : 'unknown, so text only'}`}</option>
+                        <option value="on">Takes images</option>
+                        <option value="off">Text only</option>
+                    </select>
+                    <small>whether images you attach are sent to it to see (Settings → Agent has the options)</small>
+                </label>
+            )}
             {kind !== 'webllm' && (
                 <label className="wide">
                     <span>Extra request fields</span>
@@ -202,10 +215,11 @@ function ProviderCard({ p, focus }) {
                                     {own?.label || m.label}{' '}
                                     <small>{[own?.label || m.label !== m.id ? m.id : '', ctx ? `${short(ctx)} context` : '',
                                         own?.maxOutput ? `${short(own.maxOutput)} out` : '', Number.isFinite(own?.temperature) ? `temp ${own.temperature}` : '',
+                                        modelTakesImages(p, m.id) ? 'images' : '',
                                         own ? 'your settings' : '', m.added ? 'added by you' : ''].filter(Boolean).join(' · ')}</small>
                                 </label>
                                 <button type="button" className={`mset${own ? ' on' : ''}`} aria-expanded={editing === m.id}
-                                    title={`This model's own settings: name, context window, response size${t.kind !== 'claude' ? ', temperature' : ''}`}
+                                    title={`This model's own settings: name, context window, response size${t.kind !== 'claude' ? ', temperature' : ''}${t.kind !== 'webllm' ? ', images' : ''}`}
                                     aria-label={`Settings of ${m.id}`} onClick={() => setEditing(editing === m.id ? null : m.id)}><Icon name="settings" size={12} /></button>
                                 {m.added && <button type="button" className="mset" title="Remove this model you added" aria-label={`Remove ${m.id}`}
                                     onClick={() => { removeModel(p, m.id); if (editing === m.id) setEditing(null); setStatus(null); save(); }}><Icon name="close" size={12} /></button>}

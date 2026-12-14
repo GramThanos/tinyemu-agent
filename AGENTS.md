@@ -43,10 +43,13 @@ Three layers:
 | `js/environments.js` | `EnvironmentPool`, `ProjectEnvs`, `Environment` (bash.js or a VM), `createJsBridge` |
 | `js/providerStore.js`, `js/providers/*.js`, `js/extraBody.js` | Providers, presets, per-model settings, `Connections`; one file per wire format; `history.js` edits any of them by turns; the user's extra request fields |
 | `js/modes.js`, `js/mcp.js`, `js/skills.js`, `js/projects.js`, `js/volumes.js` | Modes; MCP client and hub; skills; project records and storage keys; `VolumeHost` |
-| `js/GuestBridge.js`, `js/bashjs.js`, `js/LinkedFolders.js` | The guest channel; bash in bash.js; linked folders |
+| `js/GuestBridge.js`, `js/bashjs.js`, `js/lineConsole.js`, `js/LinkedFolders.js` | The guest channel; bash in bash.js; bash.js's console (a line editor); linked folders |
 | `js/python.js`, `js/pyodideWorker.js` | Python in bash.js: the commands, the mirror of the files, Pyodide's worker |
+| `js/rewind.js`, `src/app/messages.js` | A message's buttons (copy, roll back, retry, fork) and notifications |
+| `js/attachments.js`, `src/app/attachments.js` | Attachments: names, the message's note, the attachments tool; saving them in the chat's scratchpad folder |
 | `js/figures.js`, `js/compaction.js`, `js/chats.js`, `js/pause.js`, `js/keepAwake.js`, `js/distros.js`, `js/zip.js` | Figures; compaction helpers; chat store; the pause-aware clock; keeping the page awake; where machines come from; zips |
 | `js/machineImport.js`, `src/app/imported.js`, `public/sw.js`, `src/app/worker.js` | Machines imported from a release's `.tar`: reading it into OPFS; importing and deleting (Settings → Machines); the service worker that serves them and previews, and managing it (Settings → Service worker) |
+| `src/app/highlight.js`, `src/components/Code.jsx` | Syntax colours (highlight.js, loaded on first use): tokens from its HTML, drawn as React elements |
 | `js/preview.js`, `src/app/preview.js`, `src/viewers/` | Sandboxed previews of workspace files: headers, paths, CSS; the documents the page builds; the viewers of PDF, Word, spreadsheets and PowerPoint that run inside a preview |
 | `src/app/tabs.js` | The page in several tabs: project ownership (Web Locks), handing over, other tabs' chats |
 | `skills/`, `src/app/builtinSkills.js` | The built-in skills (docx, xlsx, pptx, pdf; `_shared/` files copied into several), bundled as text and installed into the library at boot |
@@ -130,6 +133,10 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   long `sort`, finishes first). Calls in one session run one
   at a time, which is what lets a session's file callbacks attribute writes to its
   current call (`written`); keep the callbacks per session.
+- **bash.js's console is its own shell** (`__console`, `Environment._makeConsole`): the page's
+  terminal sends keys to `js/lineConsole.js`, which edits the line and runs it there, so
+  it never moves a chat's shell. Its output is CRLF for xterm.js (`convertEol` is off for
+  the VM). A command has no timeout; Ctrl-C and a fresh boot stop it.
 - **Python in bash.js is Pyodide on a mirror** (`js/python.js`): Python's files are
   synchronous and the volumes aren't, so the files are copied in before a run (only
   those whose signature, `size:mtime:ino:gen`, moved) and what Python changed is
@@ -220,8 +227,8 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   aren't seen, so the skill tells the model to import such a package itself). Python
   stays loaded between commands, so a library that picks a backend at import keeps its
   first choice: pypdf's AES (`pdf_aes.enable_aes`). There is no LibreOffice, pandoc or
-  poppler, and the model can't see images: a skill checks its output with scripts that
-  print text. Every script gets the SPDX header, and `tests/tools.test.mjs` checks each
+  poppler, and the model can't see images its tools make (only those you attach, and
+  only on some models): a skill checks its output with scripts that print text. Every script gets the SPDX header, and `tests/tools.test.mjs` checks each
   skill's frontmatter and the scripts its `SKILL.md` names.
 - **Test a skill's Python in the browser:** a bash.js chat and `agentDemo.tools.run(
   'bash', …)`. Node has no Pyodide. Editing a file under `skills/` reloads the dev page,
@@ -254,6 +261,8 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **A deletion on disk is never recursive,** and a file goes only if its signature is
   still the scan's (`_deleteDisk`): the user may save into the folder while a pass
   runs. What was spared keeps its baseline, so the next pass copies it in.
+- **Renaming or moving keeps links whole:** the Files tab refuses a link's root, or a
+  folder with one inside (`_whyNotMove`), and syncs after moving.
 - **Read-only links never write to the disk;** their baseline is saved even when
   nothing was copied, so a later disk change still conflicts.
 - **Sync at actions, not on a timer** (tool calls, sending, refresh, window focus);
@@ -263,6 +272,39 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **Testing:** an OPFS handle (`navigator.storage.getDirectory()`) with
   `agentDemo.linkFolder(handle, dir)` exercises the same code; Reconnect can't be
   tested that way.
+
+### Going back in a chat (roll back, retry, fork)
+- **A message that starts a turn records where the history stood** (`ev.hist = { mark,
+  epoch }`, the provider's `historyMark()`, which counts `exportHistory()`'s
+  messages). Rolling back cuts there (`Agent.rewind` → `truncateHistory`). A new
+  provider must offer both, or every rollback tells the conversation again.
+- **A compaction or trim moves the chat's `histEpoch` on** (`uiHooks.compacted`), and so
+  does a model that couldn't import the history: marks of an older epoch are never
+  used. Then the history is started again from the chat's events (`eventsTranscript`,
+  `resetHistory`), and the epoch moves on again. Clearing tool results keeps indices,
+  so it doesn't. A new way of rewriting the history must move the epoch.
+- **Only turn starts are places to go back to** (`startsTurn`): a message sent during a
+  turn (`took`) or an ask_user answer went in among tool results, and cutting there
+  would part a call from its result (Claude rejects that).
+- **Never while a turn runs** (`canRewind`): the history is complete only between turns.
+- **What goes:** events after the cut, the history after the mark, and the chats of
+  sub-agents and debaters whose calls were in the part that goes (`dropSubChats`, which
+  calls `removeScratchpad`). Files aren't rolled back.
+- **A fork copies** events, the cut history (or `c.restoreText`, told once by
+  `buildAgent`), to-dos and the scratchpad folder; attachment paths in its events are
+  rewritten to its own folder. The note a message carries names `attachments/` in "your
+  scratchpad folder", never a chat id, so a fork's history reads right.
+- **Log items carry their event** (`it.ev`, set by `startTurn`, `deliver`, the `text`
+  hook and `drawChatEvent`): the buttons find the event by identity. A new way of
+  adding a user or assistant message must set it.
+
+### Attachments
+- **Saved when attached,** into `/.scratchpads/<chat>/attachments/` through the
+  project's volume host, and listed on the session (`s.attachments`) until sent; a
+  message's event keeps them (`files`), so a rollback or Stop puts them back. Writing
+  needs `ownsChat`.
+- **The attachments tool is the page's** (`createTools({ attachments })`), like the
+  scratchpad: no VM, and a sub-agent lists its main chat's.
 
 ### Context and compaction
 - **Client-side, one way for every provider:** `compact()` has a tool-less `fork()`
@@ -360,6 +402,13 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
 - **Implement the interface** at the top of `Agent.js`: `step()` returns `{ stop,
   toolCalls?, detail? }`; `fork`, `setTools`, `setSystem`, `setEffort`, `setTuning`,
   `transcript`, `resetHistory`, `exportHistory`/`importHistory`, `pendingCalls`.
+- **Images:** `addUser(text, images)` takes `[{ mediaType, data }]` (base64), sent only
+  when `provider.images` is true (`setTuning`'s `images`, from `modelTakesImages`: the
+  model's ⚙ setting, else its listing's `vision`, else Claude yes, others no). A
+  provider that can't send them ignores them; `transcript()` marks each as `[an image]`
+  (compaction text only). The page decides what goes (`imagesOf` in agents.js: Settings
+  → Agent → Images, `imagesFor` shrinking and re-encoding in the page); a listing
+  that says what a model takes sets `vision` (`visionOf`), never a branch on the preset.
 - **Report usage once per response, after the text,** in the page's shape (`input`
   uncached, `output` with thinking). The page times speed from the first token.
 - **Send history back verbatim,** under the names it came in: Claude's thinking and
@@ -412,6 +461,10 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   their `v`).
 - **`StrictMode` runs effects twice in development:** every effect cleans up, and
   `boot()` runs once.
+- **Syntax colours** (`src/app/highlight.js`): highlight.js's HTML is parsed in an inert
+  document and drawn by `Code.jsx` as spans with `hljs-` classes only, never inserted as
+  HTML on the page; only a Markdown preview (sandboxed) takes it as HTML. Its colours are
+  in `styles.css` and, for previews, `CODE_COLOURS` in `js/preview.js`.
 - **Guest, model and file-name text go in as text only:** never
   `dangerouslySetInnerHTML` or `innerHTML`. That keeps keys out of the guest's reach.
   The model's replies are Markdown (`Markdown.jsx`): showdown's HTML is parsed in an

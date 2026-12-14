@@ -15,7 +15,8 @@
  * notes (VM boot, links, connecting) are items only, not kept.
  *
  * Items: { id, v, kind, ... } with kind
- *   msg         cls (user, assistant, note, problem), text, stat?, actions?
+ *   msg         cls (user, assistant, note, problem), text, stat?, actions?, ev? (its
+ *               chat event, for the message's own actions), files? (attachments)
  *   thinking    text, stat?
  *   tool        call, output, isError, statText, statTitle, title, running, started, stopping, ev
  *   compaction  c, who
@@ -223,11 +224,15 @@ export async function saveChat(c = S.chat) {
 function drawChatEvent(ev) {
     const s = here();
     if (ev.k === 'user') {
-        setStat(addMessage('user', ev.text), stampText(ev.at), ev.answer ? `Answered the agent's question ${new Date(ev.at).toLocaleString()}`
+        const it = addMessage('user', ev.text);
+        it.ev = ev;
+        it.files = ev.files;
+        setStat(it, stampText(ev.at), ev.answer ? `Answered the agent's question ${new Date(ev.at).toLocaleString()}`
             : `Sent ${new Date(ev.at).toLocaleString()}`
             + (ev.took ? `, while the agent worked; it took the message at ${new Date(ev.took).toLocaleTimeString()}` : ''));
     } else if (ev.k === 'assistant') {
         const it = addMessage('assistant', ev.text);
+        it.ev = ev;
         if (ev.stat) setStat(it, ev.stat.text, ev.stat.title);
     } else if (ev.k === 'thinking') {
         const it = addThinkingBox(ev.text);
@@ -246,6 +251,13 @@ function drawChatEvent(ev) {
     } else if (ev.k === 'note' || ev.k === 'problem') {
         addMessage(ev.k, ev.text);
     }
+}
+/** Draw a chat's log again from its events (after a rollback cut them). */
+export function redrawSession(s) {
+    s.items = [];
+    s.cards.clear();
+    drawSession(s);
+    touch(null, s);
 }
 export function drawSession(s) {
     s.drawn = true;
@@ -281,6 +293,7 @@ export function uiHooks(s) {
             if (!textIt) {
                 textIt = addMessage('assistant');
                 textEv = recordChat({ k: 'assistant', text: '' });
+                textIt.ev = textEv;
                 if (step) { step.textIt = textIt; step.textEv = textEv; }
             }
             textIt.text += t;
@@ -388,6 +401,8 @@ export function uiHooks(s) {
             compacting = addMessage('note', '⟲ Compacting the conversation to free context…');
         },
         compacted(c) {
+            // The history was rewritten: marks recorded before now no longer point where they did (js/rewind.js).
+            s.chat.histEpoch = (s.chat.histEpoch || 0) + 1;
             removeItem(s, compacting);
             compacting = null;
             s.chat.compactions.main++;

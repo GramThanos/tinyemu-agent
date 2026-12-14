@@ -18,6 +18,8 @@ import { readEntry } from '../../app/files.js';
 import { skillsNote } from '../../app/dialogs.js';
 import { forgetBuiltin, removedBuiltins, resetBuiltin, restoreBuiltins } from '../../app/builtinSkills.js';
 import Icon from '../Icon.jsx';
+import { Code } from '../Code.jsx';
+import { languageOf } from '../../app/highlight.js';
 
 const SKILL_PREVIEW_MAX = 2 * 1024 * 1024;
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
@@ -35,6 +37,7 @@ function SkillView({ id, onBack }) {
     const [list, setList] = useState([]);
     const [path, setPath] = useState(null);
     const [body, setBody] = useState('');
+    const [lang, setLang] = useState(null);   // colours, when the body is the file's text
     useEffect(() => {
         let gone = false;
         skills.files(id).then((l) => {
@@ -46,12 +49,14 @@ function SkillView({ id, onBack }) {
     }, [id, onBack]);
     // A slow read must not overwrite a newer choice: the effect's cleanup drops it.
     useEffect(() => {
+        setLang(null);
         if (!path) { setBody(list.length ? '' : 'This skill has no files.'); return undefined; }
         let gone = false;
         skills.readFile(id, path).catch(() => null).then((bytes) => {
             if (gone) return;
             if (!bytes) { setBody(`Could not read ${SKILLS_DIR}/${id}/${path}.`); return; }
             const text = bytes.length <= SKILL_PREVIEW_MAX ? asText(bytes) : null;
+            setLang(text != null ? languageOf(path) : null);
             setBody(text ?? (bytes.length > SKILL_PREVIEW_MAX ? 'This file is too large to show here.' : 'This is a binary file, so it is not shown here.'));
         });
         return () => { gone = true; };
@@ -77,7 +82,7 @@ function SkillView({ id, onBack }) {
                         );
                     })}
                 </nav>
-                <pre id="skillFileBody">{body}</pre>
+                <Code as="pre" id="skillFileBody" text={body} lang={lang} />
             </div>
         </div>
     );

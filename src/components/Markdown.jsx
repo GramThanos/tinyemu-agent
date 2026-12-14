@@ -18,6 +18,7 @@
 
 import { memo, useMemo } from 'react';
 import showdown from 'showdown';
+import { Code } from './Code.jsx';
 
 /* Longer replies are shown as plain text: converting is synchronous. */
 const MAX_MARKDOWN = 100000;
@@ -70,6 +71,11 @@ function toReact(node, key) {
         const href = node.getAttribute('href') || '';
         if (!SAFE_URL.test(href.trim())) return <span key={key}>{kids()}</span>;
         return <a key={key} href={href} target="_blank" rel="noopener noreferrer nofollow" title={href}>{kids()}</a>;
+    }
+    // A code block that names its language is coloured (Code.jsx draws tokens, not HTML).
+    if (tag === 'pre' && node.childNodes.length === 1 && node.firstChild.localName === 'code') {
+        const lang = /(?:^|\s)language-([\w+#.-]{1,30})(?:\s|$)/.exec(node.firstChild.getAttribute('class') || '')?.[1];
+        if (lang) return <pre key={key}><Code text={node.firstChild.textContent.replace(/\n$/, '')} lang={lang.toLowerCase()} className={`language-${lang}`} /></pre>;
     }
     const props = {};
     // A code block's language, for its style.

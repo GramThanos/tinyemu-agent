@@ -103,7 +103,11 @@ The page has three columns:
     you resize it, and the guest's tty gets the same size (`stty size` agrees, a
     second or two later), so `vi`, `less` and `top` lay out right. Switching chats
     shows the other VM's recent output. If xterm.js can't load, it is plain text with
-    a line to type in. bash.js has no console;
+    a line to type in. In bash.js the console is a shell of its own (not a chat's), in
+    `/workspace` with the project's variables: type a line and Enter runs it, with ←
+    → Home End to edit, ↑ ↓ for earlier lines, Ctrl-C to stop a command, Ctrl-L to
+    clear. It has no timeout, and runs only what bash.js has (its utilities and
+    `python`), so no full-screen programs. The Files tab refreshes after each command;
   - **Environment**: the chat's environment and the project's others (see
     [Machines](#machines) and [Saved state](#saved-state));
   - **Log**: every exchange of the chat (see [Log](#log)), and its token usage and
@@ -237,6 +241,47 @@ In the chat:
   thinking tokens where the API counts them apart, and the input and cache tokens.
   A reply that was only tool calls has the same on its first card's tooltip. Dates
   are shown for messages from another day; output tokens include thinking.
+- **A message's own buttons** show under it when you point at it (always, on a touch
+  screen):
+  - **Copy** (any message or reply): its text; a reply as the Markdown it was written in.
+  - **Roll back** (a message you sent that started a turn): asks first, then deletes the
+    message and everything after it, from the chat and from the model's own history,
+    and puts the message (with its attachments) back in the box to change and send
+    again. Sub-agents' and debaters' chats from the part that goes are deleted too.
+  - **Retry** (the last reply): its turn goes, and the message that started it is sent
+    again for a new reply.
+  - **Fork** (a message you sent, or a reply): a new chat in the same project, named
+    "… (fork)", with the conversation up to the end of that reply's turn, or up to
+    just before your message, which waits in the new chat's box. It gets a copy of the
+    chat's scratchpad folder (notes, attachments) and to-do list; both chats share the
+    workspace.
+
+  These go back in the conversation only: files the agent changed stay as they are.
+  Messages you sent while the agent worked and answers to its questions went in
+  among a turn's tool results, so they have only Copy. The model's history is cut
+  where the message went in; if the conversation was compacted or trimmed since, the
+  model is told the conversation up to there again instead, as one message. The
+  buttons wait while the agent works.
+- **Attachments:** the paperclip beside the send button (or dropping or pasting files
+  on the message box) attaches files to your next message, up to 64 MB each. Each is
+  saved at once in the chat's scratchpad folder, under `attachments/` (a name already
+  there gets " (2)"), and listed above the box, where × removes it (and its file).
+  The message tells the model the files' names, sizes and types, and the
+  **attachments** tool lists them with their full paths for it (and for its
+  sub-agents); it reads them with its other tools and skills (the PDF, Word, Excel and
+  PowerPoint skills for those). A message with only attachments is sent as
+  "(attached …)". The files go with the chat when it is deleted: the agent copies one
+  to `/workspace` to keep it.
+- **Images the model sees:** an attached image (PNG, JPEG, GIF or WebP) also goes to
+  the model as an image, when its model takes images (Settings → Models, the model's
+  ⚙) and Settings → Agent → Images allows it. It is shrunk to 1568 pixels on its
+  longer side by default (and under the APIs' 5 MB), a GIF as a PNG of its first
+  frame, at most 8 per message; the message tells the model which images it has.
+  Other models get the names and paths only, as for other files. Images are kept in
+  the model's conversation, so the chat's saved history grows by each one.
+- **Notifications** (Settings → Agent, off by default): when a chat finishes a turn or
+  asks you something while the page isn't in view, the browser shows a notification;
+  clicking it opens that chat. Turning it on asks the browser for permission.
 - **`@` picks a skill:** typing `@` at the start of a word lists the skills that are on,
   narrowed as you type (by id first, then by name). **↑**/**↓** choose, **Enter** or
   **Tab** writes `@id`, **Escape** closes the list; a click works too. `@id` includes the
@@ -385,6 +430,11 @@ Models come from **providers** you set up in **Settings → Models**:
     models. A smaller one leaves more of the window for the conversation;
   - **Temperature**, 0 to 2, sent only when set (not for Claude, which refuses it with
     thinking on; some reasoning models refuse it too, and the API says so);
+  - **Images**: whether the model takes images, so attached ones are sent to it to
+    see. **As listed** follows the provider: every Claude model does; an
+    OpenAI-compatible provider says so only where its list has it (OpenRouter's does),
+    so others count as text only until you pick **Takes images**. Not for in-browser
+    models. A model that takes images shows "images" in its row;
   - **Extra request fields**, below.
 - **Extra request fields:** a JSON object added to every request, for what a server
   takes beyond the usual fields. A provider has one (under its key), and a model's ⚙
@@ -533,11 +583,21 @@ the open chat's scratchpad folder (folders can't be linked there). In it you can
 - open folders, and go back with the path at the top or the `..` row (greyed out at
   the top, `/workspace`); the `.` row lists the folder again, as the refresh button
   does;
-- click a file to preview it, if it is text and under 2 MB, or a document (PDF, Word,
-  Excel or PowerPoint, under 48 MB), which opens rendered;
+- click a file to preview it, if it is text and under 2 MB, or an image or a document
+  (PDF, Word, Excel or PowerPoint) under 48 MB, which opens rendered;
 - for an HTML, Markdown or SVG file, **Rendered** shows it rendered in the panel, and
-  **Open preview** (a document too) in a tab of its own (see [Previews](#previews));
+  **Open preview** (an image or a document too) in a tab of its own (see [Previews](#previews));
 - download or delete the previewed file;
+- **rename** a file or folder (**F2** on its row, or its menu), and **move** files and
+  folders: drag rows onto a folder's row (or the `..` row), use **Move to…** in a
+  row's menu, or tick rows and press **Move (n)**. Move asks for a folder, under the
+  root shown or relative to the open one (`..` is the one above), and makes it if it
+  isn't there. Nothing is replaced: a name already there is reported in the chat. A
+  linked folder can't be renamed or moved (unlink it first);
+- **right-click a row** (or the menu key, or Shift+F10) for its menu: open or preview,
+  open the preview in a tab, rename, move, download, copy its path, delete (unlink, for
+  a linked folder). With several rows ticked and one of them right-clicked, the menu
+  moves, downloads or deletes all of them;
 - download any row with its download button: a file as itself, a folder as
   `<name>.zip` with everything in it;
 - tick the box at the start of rows (or the one in the bar, for everything in the
@@ -569,6 +629,9 @@ it near the rest of the page:
 - **Markdown** is rendered to a page (tables, task lists, code, images from the
   workspace), with no script at all: HTML written in the file shows but can't run.
 - **SVG** is shown as it is.
+- **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, `.bmp`) are
+  fitted to the view on a checkerboard, so transparency shows; click one for its actual
+  size.
 - **Documents** are drawn by a viewer inside the preview, which loads nothing from the
   web: a document can't call out either.
   - **PDF** (`.pdf`) with Mozilla's [PDF.js](https://mozilla.github.io/pdf.js/): pages
@@ -968,6 +1031,9 @@ All the tool calls in one model message run at the same time.
   its chat; nothing is written in the workspace. Above the message box, the open chat
   shows its list: how many steps are done and the one in progress, and every step
   when you click it, plus a line for each working sub-agent's list.
+- **attachments** lists the files you attached to messages in the chat, with their
+  full paths, sizes and types (see [Using the page](#using-the-page)). A sub-agent or
+  debater lists its main chat's. It needs no VM.
 - **Tool names** are all snake_case. A call to a name that isn't one is put in
   snake_case and tried again, then compared without case or separators, so a model
   used to other names still reaches the tool: `Bash` gets bash, `TodoWrite` todo_write,
@@ -1061,6 +1127,9 @@ chat; clicking one inserts it at the cursor.
     already there too), and whether, in a VM, read, edit and write of `/workspace`
     and `/agent/skills` are served by the page (on by default; off sends them
     through the VM like other paths, which is slower). bash.js always serves them.
+  - **Images:** whether attached images are sent to models that take them (on), the
+    longest side they are shrunk to (1568 pixels), and how many go with one message
+    (8). See [Using the page](#using-the-page).
   - **Agent:** the most steps (model replies) per message, 100 by default, how many
     times an empty response is asked for again, how many times in a row the model is
     tried again while it can't be reached (15; 0: no limit), the tool output limit, and after how
@@ -1597,6 +1666,8 @@ They don't boot a VM or call a real model.
 | [skills/](skills/), [src/app/builtinSkills.js](src/app/builtinSkills.js) | The built-in skills (docx, xlsx, pptx, pdf; `_shared/` holds files several use), and bundling and installing them |
 | [js/GuestBridge.js](js/GuestBridge.js) | The bridge to the guest: bootstrap, `agentd`, jobs |
 | [js/chats.js](js/chats.js) | The chats' store and record shape |
+| [js/rewind.js](js/rewind.js), [src/app/messages.js](src/app/messages.js) | A message's own buttons: copy, roll back, retry, fork; and notifications |
+| [js/attachments.js](js/attachments.js), [src/app/attachments.js](src/app/attachments.js) | Attachments: their names, the note a message carries, the attachments tool, saving them in the scratchpad folder |
 | [js/zip.js](js/zip.js) | Folder downloads as .zip |
 | [js/LinkedFolders.js](js/LinkedFolders.js) | Linked folders: linking, the sync (both ways, or read-only) and unlinking |
 | [js/providers/claude.js](js/providers/claude.js) | Claude, through the Anthropic SDK |
@@ -1606,6 +1677,8 @@ They don't boot a VM or call a real model.
 | [tests/tools.test.mjs](tests/tools.test.mjs) | The tests of the tools, the loop and the providers |
 | [tests/projects.test.mjs](tests/projects.test.mjs) | The tests of projects, providers, volumes and environments |
 | [tests/modes.test.mjs](tests/modes.test.mjs) | The tests of the modes and the to-do tools |
+| [tests/rewind.test.mjs](tests/rewind.test.mjs) | The tests of rolling back, retrying and forking, and of attachments |
+| [tests/lineConsole.test.mjs](tests/lineConsole.test.mjs) | The tests of bash.js's console |
 | [tests/providers.test.mjs](tests/providers.test.mjs) | The tests of the provider presets and of each API's differences |
 | [tests/python.test.mjs](tests/python.test.mjs) | The tests of Python in bash.js |
 | [tests/machines.test.mjs](tests/machines.test.mjs) | The tests of imported machines |

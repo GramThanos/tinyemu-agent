@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * ConsolePane.jsx — the console: the open chat's VM, in xterm.js (MIT, an npm
+ * ConsolePane.jsx — the console: the open chat's VM, or a shell of bash.js's own
+ * (js/lineConsole.js, which edits the line), in xterm.js (MIT, an npm
  * dependency, loaded as its own chunk the first time the tab shows). One terminal
  * shows the open chat's VM: switching chats replays that VM's recent output
  * (env.console, escape codes kept) into it. The fit add-on sizes it to the panel,
@@ -32,7 +33,6 @@ export default function ConsolePane({ active }) {
     const [failed, setFailed] = useState(false);
     const [loaded, setLoaded] = useState(false);
     const env = envOf(S.chat);
-    const none = env.kind !== 'vm';
 
     // The terminal, once, the first time the tab shows.
     useEffect(() => {
@@ -51,7 +51,7 @@ export default function ConsolePane({ active }) {
             // Keys typed in the terminal go to the guest as they are (a VM still off starts).
             t.onData((data) => {
                 const e = shows.current;
-                if (e?.kind !== 'vm') return;
+                if (!e) return;
                 if (e.status !== 'ready') e.warm();
                 e.sendInput(data);
             });
@@ -84,10 +84,9 @@ export default function ConsolePane({ active }) {
     const ready = loaded || failed;
     useEffect(() => {
         if (!active || !ready) return;
-        shows.current = none ? null : env;
+        shows.current = env;
         const t = term.current?.term;
         if (t) { t.reset(); fitNow(); } else if (plain.current) plain.current.textContent = '';
-        if (none) return;
         // The guest learns this terminal's size, also when it was another chat's VM before.
         if (t) { t.write(env.console); env.resizeConsole(t.cols, t.rows); } else if (plain.current) plain.current.textContent = plainText(env.console);
         let pending = '';
@@ -111,24 +110,20 @@ export default function ConsolePane({ active }) {
             pending = (pending + text).slice(-TERM_KEEP);
         });
         return () => { off(); clearTimeout(timer); };
-    }, [active, ready, env, none]);
+    }, [active, ready, env]);
 
     const sendLine = (e) => {
         if (e.key !== 'Enter') return;
-        if (env.kind === 'vm') {
-            if (env.status !== 'ready') env.warm();
-            env.sendInput(`${e.target.value}\n`);
-        }
+        if (env.status !== 'ready') env.warm();
+        env.sendInput(`${e.target.value}\n`);
         e.target.value = '';
     };
     return (
         <div id="consolePane" role="tabpanel" aria-labelledby="tabConsole" hidden={!active}>
-            {none && <div id="consoleNone" className="pane-note">This chat works in bash.js, which has no console: its commands show in the chat.
-                Pick a TinyEMU machine in the message box to have one.</div>}
-            <div id="termHost" ref={host} aria-label="VM console" hidden={none || failed} />
-            {failed && !none && <>
+            <div id="termHost" ref={host} aria-label={env.kind === 'vm' ? 'VM console' : 'bash.js console'} hidden={failed} />
+            {failed && <>
                 <pre id="term" ref={plain} />
-                <input id="stdin" placeholder="VM console: type a command, Enter sends" autoComplete="off" onKeyDown={sendLine} />
+                <input id="stdin" placeholder="Type a command, Enter sends" autoComplete="off" onKeyDown={sendLine} />
             </>}
         </div>
     );

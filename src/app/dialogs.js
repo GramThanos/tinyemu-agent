@@ -21,6 +21,19 @@ export function choose(title, text, options) {
     });
 }
 
+/* A modal question with a line to type in: resolves with the text (trimmed), or
+ * null (Esc, Cancel). The page's own, not prompt(): some browsers block those. */
+export function askText(title, text, value = '', okLabel = 'OK') {
+    return new Promise((resolve) => {
+        UI.choice?.resolve(null);
+        UI.choice = {
+            title, text, options: [], input: { value, okLabel },
+            resolve: (v) => { UI.choice = null; emit('ui'); resolve(typeof v === 'string' ? v.trim() : null); },
+        };
+        emit('ui');
+    });
+}
+
 /* items: { group } | { sep } | { label, hint, checked, disabled, onclick };
  * anchor: the element the menu opens from. */
 export function openMenu(anchor, items) {

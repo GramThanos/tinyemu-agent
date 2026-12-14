@@ -3,7 +3,8 @@
  * Agent.js — the provider-independent agent loop.
  *
  * A provider owns its conversation history and wire format, and exposes:
- *   addUser(text)
+ *   addUser(text, images?)  images: [{ mediaType, data (base64) }], for a model that
+ *                    accepts them (`images` true after setTuning); others ignore them
  *   step({ onText, onThinking, onUsage, signal }) -> { toolCalls:[{id,name,input,error?}], stop }
  *       onUsage({ input, cacheWrite, cacheRead, output, thinking }) once per API
  *       response: `input` is uncached input, `output` includes any thinking, and
@@ -20,6 +21,8 @@
  *                    the Delegate tool's sub-agents and for compaction summaries
  *   transcript()     the history as [{ role: user|assistant|call|result, text, isError? }]
  *   resetHistory(text)  replace the history with one user message (a compaction)
+ *   historyMark(), truncateHistory(mark)  where the history ends (the count of
+ *                    exportHistory()'s messages), and cutting it back there (a rollback)
  *   pendingCalls()   the calls of a last reply that have no results yet (a turn
  *                    the page reloaded under): [{ id, name, input }]
  *   contextWindow    the model's window in tokens, or null if unknown
@@ -537,8 +540,8 @@ export class Agent {
     }
 
     /** Queue a message for the turn in progress. @returns {number} its id, for unqueue */
-    queue(text) {
-        const item = { id: ++this._pendingSeq, text };
+    queue(text, images = null) {
+        const item = { id: ++this._pendingSeq, text, images };
         this.pending.push(item);
         return item.id;
     }
@@ -557,12 +560,41 @@ export class Agent {
         return items;
     }
 
+    /**
+     * Go back in the conversation (a rollback, a retry): cut the history at `mark`
+     * (historyMark() as it was then; the caller passes null when the history was
+     * rewritten since, js/rewind.js) when it is within the history, else start it
+     * again from `text`, the conversation so far told as one message (a compaction
+     * since then moved everything), or from nothing when `text` is empty. Never
+     * during a turn. @returns {'cut'|'rebuilt'}
+     */
+    rewind(mark, text = '') {
+        const p = this.provider;
+        const now = p.historyMark?.();
+        let how = 'rebuilt';
+        if (Number.isInteger(mark) && Number.isInteger(now) && mark >= 0 && mark <= now && p.truncateHistory) {
+            p.truncateHistory(mark);
+            how = 'cut';
+        } else if (text) {
+            p.resetHistory(text);
+        } else {
+            p.truncateHistory?.(0);
+        }
+        this.pending = [];
+        // The context's size, estimated from its text until the next response says.
+        const entries = p.transcript?.() || [];
+        this.used = estimateTokens(String(p.system ?? '')) + entries.reduce((n, e) => n + estimateTokens(String(e.text ?? '')), 0);
+        this.estimated = true;
+        return how;
+    }
+
     /* Give the model what the user sent meanwhile: one user message. */
     _inject(midTurn) {
         if (!this.pending.length) return false;
         const items = this.takePending();
         const text = items.map((p) => p.text).join('\n\n');
-        this.provider.addUser(midTurn ? interjection(text) : text);
+        const images = items.flatMap((p) => p.images || []);
+        this.provider.addUser(midTurn ? interjection(text) : text, images);
         this._log('user', { text, injected: true });
         for (const item of items) this.on.injected?.(item);
         return true;
@@ -783,12 +815,12 @@ export class Agent {
     }
 
     /** Run one user turn to completion. @returns {Promise<{stop:string, detail?:string}>} */
-    async send(text, signal) {
+    async send(text, signal, images = null) {
         this._prepare();
         await this._autoCompact(signal, false);
         if (signal?.aborted) return { stop: 'aborted' };
-        this.provider.addUser(text);
-        this._log('user', { text });
+        this.provider.addUser(text, images || []);
+        this._log('user', { text, ...(images?.length ? { images: images.map((i) => ({ mediaType: i.mediaType, bytes: Math.floor(i.data.length * 0.75) })) } : {}) });
         return this._run(signal);
     }
 

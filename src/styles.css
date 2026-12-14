@@ -147,6 +147,22 @@ a { color: var(--link); }
 .msg.waiting { display: flex; gap: 8px; align-items: center; color: var(--muted); }
 .msg.waiting .spinner { float: none; margin: 0; flex-shrink: 0; }
 .mstat { display: block; margin-top: 4px; color: var(--faint); font: 11px system-ui, sans-serif; white-space: normal; user-select: none; }
+/* A message's own buttons (copy, roll back, retry, fork), shown on hover or keyboard focus. */
+.macts { display: flex; gap: 2px; align-items: center; margin-top: 2px; height: 20px; opacity: 0; transition: opacity .12s; white-space: normal; }
+.msg:hover .macts, .macts:focus-within { opacity: 1; }
+@media (hover: none) { .macts { opacity: 1; } }
+.msg.user .macts { justify-content: flex-end; }
+.macts button { padding: 2px 5px; background: none; border: 1px solid transparent; color: var(--muted); }
+.macts button:hover:not(:disabled) { color: var(--text); border-color: var(--line2); }
+.macts .mnote { font-size: 11px; color: var(--ok); }
+/* Attached files: chips on a message, and above the box for the next one. */
+.attachments { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; white-space: normal; }
+.attachment { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line2); border-radius: 6px; background: var(--surface2); font-size: 12px; overflow-wrap: anywhere; }
+.attachment .meta { color: var(--faint); font-size: 11px; }
+.attachment button { padding: 0 2px; background: none; border: 0; color: var(--muted); }
+.attachment.saving { opacity: .6; }
+.composer .attachments { margin: 0; }
+.composer.dropping { border-color: var(--accent); }
 .msg.user .mstat { text-align: right; }
 details.thinking > summary .mstat { display: inline; margin: 0 0 0 8px; }
 details { background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
@@ -177,6 +193,8 @@ details pre.input { color: var(--muted); }
 #prompt { width: 100%; resize: none; min-height: 48px; max-height: 40vh; padding: 2px 0; border: 0; background: none; outline: none; font-size: 14px; line-height: 1.5; }
 .cbarline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .cbarline .spacer { flex: 1; }
+.cbarline .csend { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+#attachBtn { justify-content: center; width: 30px; height: 30px; padding: 0; border-radius: 50%; }
 .chip { display: inline-flex; gap: 6px; align-items: center; max-width: 260px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line2); background: var(--surface2); color: #d6d3cc; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex-shrink: 0; }
 .chip .dot.ready { background: var(--ok); }
@@ -275,6 +293,16 @@ details pre.input { color: var(--muted); }
 #previewBar { display: flex; gap: 8px; align-items: center; padding: 6px 12px; background: var(--surface); font-size: 12px; }
 #previewName { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 12px var(--mono); }
 #previewBody, #skillFileBody { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); font: 12px/1.35 var(--mono); }
+/* Syntax colours (src/app/highlight.js, Code.jsx): highlight.js's classes. Markdown previews have their own (js/preview.js). */
+.hljs-comment, .hljs-quote { color: #8b949e; font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-template-tag, .hljs-type { color: #ff7b72; }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string { color: #a5d6ff; }
+.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_ { color: #79c0ff; }
+.hljs-title, .hljs-section, .hljs-title.function_, .hljs-title.class_ { color: #d2a8ff; }
+.hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-id, .hljs-selector-class, .hljs-name { color: #7ee787; }
+.hljs-built_in, .hljs-meta, .hljs-variable, .hljs-template-variable, .hljs-params { color: #ffa657; }
+.hljs-deletion { color: #ffa198; }
+.hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: bold; }
 #skillsHint { flex: 1; min-width: 0; }
 #skillsList { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
 .skill { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: start; padding: 7px 12px; border-bottom: 1px solid #22221f; }
@@ -413,6 +441,9 @@ dialog.choice p { margin: 0 0 12px; color: #bdbab2; white-space: pre-line; }
 dialog.choice .choices { display: flex; flex-direction: column; gap: 8px; }
 dialog.choice .choices button { text-align: left; padding: 8px 11px; }
 dialog.choice .choices button small { display: block; color: var(--muted); font-size: 12px; }
+dialog.choice .answer input { width: 100%; margin-bottom: 10px; font: 13px var(--mono); }
+dialog.choice .answer .choices { flex-direction: row; justify-content: flex-end; }
+dialog.choice .answer .choices button { text-align: center; }
 #projectDlg { width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
 #projectDlg[open] { display: flex; flex-direction: column; }
 #projectDlg .dlg-pane { padding: 4px 18px 8px; }

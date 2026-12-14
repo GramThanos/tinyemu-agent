@@ -46,6 +46,7 @@ export async function listClaudeModels({ apiKey, baseURL, signal }) {
                 id: m.id,
                 label: m.display_name ? `${m.display_name} (${m.id})` : m.id,
                 contextWindow: Number.isInteger(m.max_input_tokens) ? m.max_input_tokens : null,
+                vision: true,
             });
         }
     } catch (e) {
@@ -123,6 +124,7 @@ export class ClaudeProvider {
         if (Number.isInteger(t.contextWindow)) this.contextWindow = t.contextWindow;
         this.maxOutput = Number.isInteger(t.maxOutput) ? t.maxOutput : MAX_TOKENS;
         this.extraBody = t.extraBody ?? null;
+        this.images = t.images ?? true;   // every Claude model takes images
     }
 
     /** A new conversation with the same model and client, for a sub-agent or a compaction. */
@@ -148,6 +150,7 @@ export class ClaudeProvider {
             if (typeof m.content === 'string') { out.push({ role: m.role, text: m.content, turn }); return; }
             for (const b of m.content) {
                 if (b.type === 'text' && b.text) out.push({ role: m.role, text: b.text, turn });
+                else if (b.type === 'image') out.push({ role: m.role, text: '[an image]', turn });
                 else if (b.type === 'tool_use') out.push({ role: 'call', text: `${b.name} ${JSON.stringify(b.input)}`, turn });
                 else if (b.type === 'tool_result') out.push({ role: 'result', text: resultText(b.content), isError: !!b.is_error, turn });
             }
@@ -170,6 +173,12 @@ export class ClaudeProvider {
     /** Clear old tool results in place (history.clearToolResults). */
     clearToolResults(opts) { return history.clearToolResults(this.messages, TURNS, opts); }
 
+    /** Where the history ends now, as its exported messages count (a rollback goes back to it). */
+    historyMark() { return this.messages.length; }
+
+    /** Cut the history back to a mark: what came after goes. */
+    truncateHistory(mark) { this.messages = this.messages.slice(0, Math.max(0, mark)); }
+
     /** The history as plain JSON, for the page's log export. */
     exportHistory() { return { format: 'claude', messages: structuredClone(this.messages) }; }
 
@@ -187,10 +196,12 @@ export class ClaudeProvider {
     }
 
     /* After tool results, a message goes in the same user turn, as a text block. */
-    addUser(text) {
+    /* Images (a model that accepts them) go before the text, as Anthropic suggests. */
+    addUser(text, images = []) {
+        const pics = this.images !== false ? (images || []).map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } })) : [];
         const last = this.messages[this.messages.length - 1];
-        if (last?.role === 'user' && Array.isArray(last.content)) last.content.push({ type: 'text', text });
-        else this.messages.push({ role: 'user', content: text });
+        if (last?.role === 'user' && Array.isArray(last.content)) last.content.push(...pics, { type: 'text', text });
+        else this.messages.push({ role: 'user', content: pics.length ? [...pics, { type: 'text', text }] : text });
     }
 
     addToolResults(results) {

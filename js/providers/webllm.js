@@ -138,6 +138,12 @@ export class WebLLMProvider {
     /** Clear old tool results in place (history.clearToolResults). */
     clearToolResults(opts) { return history.clearToolResults(this.messages, TURNS, opts); }
 
+    /** Where the history ends now, as its exported messages count (a rollback goes back to it). */
+    historyMark() { return this.messages.length - 1; }
+
+    /** Cut the history back to a mark (the system prompt stays): what came after goes. */
+    truncateHistory(mark) { this.messages = this.messages.slice(0, 1 + Math.max(0, mark)); }
+
     /** The history less the system prompt, as plain JSON, for the page's log export. */
     exportHistory() { return { format: 'webllm', messages: structuredClone(this.messages.slice(1)) }; }
 
@@ -188,7 +194,9 @@ export class WebLLMProvider {
             .map((c) => ({ id: `call_${++this._seq}`, name: c.name, input: c.input || {} }));
     }
 
+    /* Text only: the in-browser models here take no images (`images` is false). */
     addUser(text) { this.messages.push({ role: 'user', content: text }); }
+    get images() { return false; }
 
     addToolResults(results) {
         const body = results.map((r) => {

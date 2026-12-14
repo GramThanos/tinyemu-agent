@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { dataUrl, documentPage, isDocumentKind, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, textDataUrl, typeOf } from '../js/preview.js';
+import { dataUrl, documentPage, imagePage, isDocumentKind, opensRendered, markdownPage, PREVIEW_PATH, previewHeaders, previewKind, refTail, resolveRef, rewriteCss, textDataUrl, typeOf } from '../js/preview.js';
 import { ReadOnlyError, VolumeHost } from '../js/volumes.js';
 
 let passed = 0;
@@ -27,6 +27,8 @@ await test('which files have a preview, and their types', () => {
     assert.equal(previewKind('/README.md'), 'markdown');
     assert.equal(previewKind('/x.markdown'), 'markdown');
     assert.equal(previewKind('/logo.svg'), 'svg');
+    for (const f of ['/a.png', '/b.JPG', '/c.jpeg', '/d.gif', '/e.webp', '/f.avif', '/g.ico', '/h.bmp']) assert.equal(previewKind(f), 'image', f);
+    assert.ok(opensRendered('image') && opensRendered('pdf') && !opensRendered('svg') && !opensRendered('html'));
     assert.equal(previewKind('/a.txt'), null);
     assert.equal(previewKind('/noext'), null);
     assert.equal(typeOf('/a/b.css'), 'text/css');
@@ -49,6 +51,17 @@ await test('every preview is sandboxed, without allow-same-origin; Markdown runs
     assert.match(previewHeaders('html', 'text/html')['Content-Security-Policy'], /allow-scripts/);
     assert.equal(previewHeaders('html', 'text/html')['Content-Type'], 'text/html; charset=utf-8');
     assert.equal(previewHeaders('file', 'image/png')['Content-Type'], 'image/png');
+    const img = previewHeaders('image', 'text/html')['Content-Security-Policy'];
+    assert.match(img, /^sandbox;/);
+    assert.doesNotMatch(img, /allow-/);
+    assert.match(img, /default-src 'none'/);
+});
+
+await test('an image\'s page carries it as a data: URL, its name escaped', () => {
+    const page = imagePage('a<b>.png', new Uint8Array([137, 80, 78, 71]), 'image/png');
+    assert.match(page, /src="data:image\/png;base64,iVBORw=="/);
+    assert.match(page, /<title>a&lt;b&gt;\.png<\/title>/);
+    assert.doesNotMatch(page, /<script/);
 });
 
 await test('references resolve within the volume, and nothing else does', () => {
@@ -175,6 +188,16 @@ await test('a viewer page carries everything as base64 or data: URLs, and escape
     assert.ok(textDataUrl('é').startsWith('data:text/javascript;base64,'));
     assert.equal(Buffer.from(textDataUrl('é').split(',')[1], 'base64').toString(), 'é');
     assert.throws(() => documentPage({ title: 't', kind: 'pdf', file, scripts: [], assets: { 'a"b': 'x' } }), /bad asset id/);
+});
+
+await test('code is coloured by its file name', async () => {
+    const { languageOf } = await import('../src/app/highlight.js');
+    assert.equal(languageOf('/a/b.py'), 'py');
+    assert.equal(languageOf('/a/App.tsx'), 'typescript');
+    assert.equal(languageOf('/Makefile'), 'makefile');
+    assert.equal(languageOf('/x/Dockerfile'), 'dockerfile');
+    assert.equal(languageOf('/notes.txt'), null);
+    assert.equal(languageOf('/noext'), null);
 });
 
 console.log(process.exitCode ? `some tests FAILED (${passed} passed)` : `all ${passed} tests passed`);

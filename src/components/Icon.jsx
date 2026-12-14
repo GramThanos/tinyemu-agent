@@ -61,9 +61,13 @@ import { Users } from 'pixelarticons/react/Users.js';
 import { Wand } from 'pixelarticons/react/Wand.js';
 import { CircleQuestion } from 'pixelarticons/react/CircleQuestion.js';
 import { Power } from 'pixelarticons/react/Power.js';
+import { Attachment } from 'pixelarticons/react/Attachment.js';
+import { Copy } from 'pixelarticons/react/Copy.js';
+import { GitBranch } from 'pixelarticons/react/GitBranch.js';
+import { Undo } from 'pixelarticons/react/Undo.js';
 
 const ICONS = {
-    add: Plus, agent: SlidersHorizontal, ask: CircleQuestion, back: ArrowLeft, boot: Power, chat: MessageText,
+    add: Plus, agent: SlidersHorizontal, ask: CircleQuestion, attach: Attachment, copy: Copy, fork: GitBranch, rollback: Undo, back: ArrowLeft, boot: Power, chat: MessageText,
     check: Check, close: Close, collapse: ChevronDown, compact: Collapse, console: Terminal, context: Database,
     contextEng: Wand, debate: Comment, delegate: Users, done: CheckboxOn, download: Download, edit: Pencil,
     expand: ChevronRight, external: Open, file: File, fileText: FileText, folder: Folder, folderAdd: FolderPlus,
