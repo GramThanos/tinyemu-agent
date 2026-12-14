@@ -277,7 +277,10 @@ In the chat:
   ⚙) and Settings → Agent → Images allows it. It is shrunk to 1568 pixels on its
   longer side by default (and under the APIs' 5 MB), a GIF as a PNG of its first
   frame, at most 8 per message; the message tells the model which images it has.
-  Other models get the names and paths only, as for other files. Images are kept in
+  Other models get the names and paths only, as for other files. An attached image
+  shows as a thumbnail, marked **sees it** when the model gets it, or **name only**
+  (hover for why: the model set as text only, or sending turned off); a note in the
+  chat says so too when an image isn't sent. Images are kept in
   the model's conversation, so the chat's saved history grows by each one.
 - **Notifications** (Settings → Agent, off by default): when a chat finishes a turn or
   asks you something while the page isn't in view, the browser shows a notification;
@@ -431,10 +434,12 @@ Models come from **providers** you set up in **Settings → Models**:
   - **Temperature**, 0 to 2, sent only when set (not for Claude, which refuses it with
     thinking on; some reasoning models refuse it too, and the API says so);
   - **Images**: whether the model takes images, so attached ones are sent to it to
-    see. **As listed** follows the provider: every Claude model does; an
-    OpenAI-compatible provider says so only where its list has it (OpenRouter's does),
-    so others count as text only until you pick **Takes images**. Not for in-browser
-    models. A model that takes images shows "images" in its row;
+    see. Left as it is, it follows the provider's list where the list says (Claude's,
+    OpenRouter's); otherwise Claude, OpenAI and Gemini models count as taking images
+    and other servers' (Ollama, LM Studio, Groq, …) as text only, until you pick
+    **Takes images** or **Text only**. A model that refuses images (an older or
+    text-only one) answers with an error: set it to **Text only**. Not for
+    in-browser models. A model that takes images shows "images" in its row;
   - **Extra request fields**, below.
 - **Extra request fields:** a JSON object added to every request, for what a server
   takes beyond the usual fields. A provider has one (under its key), and a model's ⚙

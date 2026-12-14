@@ -161,6 +161,11 @@ a { color: var(--link); }
 .attachment .meta { color: var(--faint); font-size: 11px; }
 .attachment button { padding: 0 2px; background: none; border: 0; color: var(--muted); }
 .attachment.saving { opacity: .6; }
+.attachment.image { padding-left: 2px; }
+.attachment .athumb { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; background: var(--code); }
+.msg .attachment .athumb { width: 64px; height: 64px; }
+.attachment .aseen { color: var(--ok); font-size: 11px; }
+.attachment .anot { color: var(--warn); font-size: 11px; }
 .composer .attachments { margin: 0; }
 .composer.dropping { border-color: var(--accent); }
 .msg.user .mstat { text-align: right; }

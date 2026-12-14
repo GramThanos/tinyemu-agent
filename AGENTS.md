@@ -404,10 +404,12 @@ TinyEMU's Pages, the guests from TinyEMU-distros' Pages. The engine has both mac
   `transcript`, `resetHistory`, `exportHistory`/`importHistory`, `pendingCalls`.
 - **Images:** `addUser(text, images)` takes `[{ mediaType, data }]` (base64), sent only
   when `provider.images` is true (`setTuning`'s `images`, from `modelTakesImages`: the
-  model's ⚙ setting, else its listing's `vision`, else Claude yes, others no). A
+  model's ⚙ setting, else its listing's `vision`, else yes for Claude, OpenAI and
+  Gemini (`IMAGES_BY_DEFAULT`, by provider type in the store), no for the rest). A
   provider that can't send them ignores them; `transcript()` marks each as `[an image]`
   (compaction text only). The page decides what goes (`imagesOf` in agents.js: Settings
-  → Agent → Images, `imagesFor` shrinking and re-encoding in the page); a listing
+  → Agent → Images, `imagesFor` shrinking and re-encoding in the page; it marks the
+  event's files `seen` and says in a note why images weren't sent); a listing
   that says what a model takes sets `vision` (`visionOf`), never a branch on the preset.
 - **Report usage once per response, after the text,** in the page's shape (`input`
   uncached, `output` with thinking). The page times speed from the first token.

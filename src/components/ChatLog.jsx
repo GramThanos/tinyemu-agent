@@ -28,7 +28,7 @@ import { switchChat } from '../app/chatOps.js';
 import { Markdown } from './Markdown.jsx';
 import { canRewind, copyMessage, forkAt, isLastReply, retryLast, rollBack } from '../app/messages.js';
 import { startsTurn } from '../../js/rewind.js';
-import { humanSize } from '../../js/attachments.js';
+import Attachment from './Attachment.jsx';
 import Icon from './Icon.jsx';
 
 const Stat = ({ stat }) => (stat ? <span className="mstat" title={stat.title}>{stat.text}</span> : null);
@@ -65,7 +65,7 @@ const Message = memo(function Message({ it, s, idle, last }) {
             {it.cls === 'assistant' ? <Markdown text={it.text} /> : it.text}
             {!!it.files?.length && (
                 <div className="attachments">
-                    {it.files.map((f) => <span key={f.name} className="attachment" title={f.path}><Icon name="attach" size={12} />{f.name}<span className="meta">{humanSize(f.size)}</span></span>)}
+                    {it.files.map((f) => <Attachment key={f.name} c={s?.chat} a={f} seen={f.seen ? true : null} />)}
                 </div>
             )}
             {it.actions && actions && (

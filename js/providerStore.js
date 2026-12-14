@@ -107,9 +107,13 @@ const modelShape = (m) => (m && typeof m.id === 'string' && m.id.trim()
         ...(m.added === true ? { added: true } : {}) }
     : null);
 
+/* Providers whose chat models take images, unless their listing says otherwise. */
+const IMAGES_BY_DEFAULT = new Set(['claude', 'openai', 'gemini']);
+
 /**
  * Whether a model takes images: the user's setting (Settings → Models' ⚙), else what
- * the listing said, else no (an in-browser model never). Claude's listing says yes.
+ * the listing said, else yes for Claude, OpenAI and Gemini, no for the rest (an
+ * in-browser model never).
  */
 export function modelTakesImages(cfg, modelId) {
     if (typeOf(cfg)?.kind === 'webllm') return false;
@@ -117,7 +121,7 @@ export function modelTakesImages(cfg, modelId) {
     if (typeof own === 'boolean') return own;
     const listed = cfg?.models?.find((m) => m.id === modelId)?.vision;
     if (typeof listed === 'boolean') return listed;
-    return typeOf(cfg)?.kind === 'claude';
+    return IMAGES_BY_DEFAULT.has(typeOf(cfg)?.kind === 'claude' ? 'claude' : cfg?.type);
 }
 
 /** Whether a provider takes models by id beyond its listing (an in-browser model needs a build of its own). */

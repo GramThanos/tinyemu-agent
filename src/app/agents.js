@@ -32,6 +32,7 @@ import { addUsage, countTool, ensureChatShape, logExchange } from './stats.js';
 import { choose, openSettings } from './dialogs.js';
 import { announceIdle, ownsChat, projectIdOf } from './tabs.js';
 import { imagesFor, takeAttachments } from './attachments.js';
+import { isImageFile } from '../../js/attachments.js';
 import { notifyChat } from './messages.js';
 import { attachmentsNote } from '../../js/attachments.js';
 
@@ -332,18 +333,38 @@ function addQueued(s, id, text, files = null) {
     touch(null, s);
 }
 
-/* The attached images the chat's model gets to see: none when it takes no images or
- * Settings says not to send them (src/app/attachments.js imagesFor). */
-async function imagesOf(s, files) {
-    if (!settings.sendImages || !s.agent?.provider.images || !files?.length) return [];
-    return imagesFor(s.chat, files);
+/** Why attached images won't reach the chat's model, or null when they will. */
+export function imagesBlocked(s) {
+    if (!settings.sendImages) return 'sending images is off (Settings → Agent → Images)';
+    if (!s.agent) return null;   // not known until the model loads
+    if (!s.agent.provider.images) return `${s.label || 'this model'} is set as text only (Settings → Models, its ⚙ → Images)`;
+    return null;
+}
+
+/* The attached images the chat's model gets to see (src/app/attachments.js imagesFor),
+ * marked on the message's attachments (`seen`); none, with a note saying why, when it
+ * takes no images or Settings says not to send them. */
+async function imagesOf(s, files, ev = null) {
+    const pics = (files || []).filter(isImageFile);
+    if (!pics.length) return [];
+    const why = imagesBlocked(s);
+    if (why) {
+        inSession(s, () => addMessage('note', `The model doesn't see ${pics.length === 1 ? pics[0].name : `the ${pics.length} images`}: ${why}. It gets ${pics.length === 1 ? 'its name' : 'their names'} and where ${pics.length === 1 ? 'it is' : 'they are'}.`));
+        return [];
+    }
+    const images = await imagesFor(s.chat, files);
+    const seen = shownNames(images);
+    for (const f of ev?.files || []) if (seen.has(f.name)) f.seen = true;
+    if (images.length < pics.length) inSession(s, () => addMessage('note', `${pics.length - images.length} of the images couldn't be sent to the model (unreadable, or more than Settings → Agent → Images allows); it gets their names.`));
+    return images;
 }
 const shownNames = (images) => new Set(images.map((i) => i.name));
 
 async function appendPrompt(s, text, files = null) {
     const expanded = await expandText(s, text);
     if (!s.running?.turn) { await startTurn(s, text, expanded, files); return; }   // the turn ended meanwhile
-    const images = await imagesOf(s, files);
+    // Its attachments are the event's when the agent takes it (deliver), so seen marks carry.
+    const images = await imagesOf(s, files, { files });
     addQueued(s, s.agent.queue(expanded + attachmentsNote(files, shownNames(images)), images), text, files);
 }
 
@@ -413,7 +434,7 @@ export async function runTurn(s, work) {
                 inSession(s, () => addMessage('note', 'The messages you sent while it worked are back in the box; send them when you are ready.'));
             } else {
                 for (const p of left) s.queued.get(p.id)?.deliver();
-                setTimeout(() => runTurn(s, (sig) => s.agent.send(left.map((p) => p.text).join('\n\n'), sig)));
+                setTimeout(() => runTurn(s, (sig) => s.agent.send(left.map((p) => p.text).join('\n\n'), sig, left.flatMap((p) => p.images || []))));
             }
         }
         changed();
@@ -433,8 +454,10 @@ export async function startTurn(s, shown, expanded = null, files = null) {
     const c = s.chat;
     let mark = null;
     try { mark = s.agent?.provider.historyMark?.() ?? null; } catch { /* no rollback to here */ }
+    let item = null;
+    let ev = null;
     inSession(s, () => {
-        const it = addMessage('user', shown);
+        const it = item = addMessage('user', shown);
         setStat(it, stampText(sent), `Sent ${new Date(sent).toLocaleString()}`);
         it.ev = recordChat({
             k: 'user', text: shown, at: sent,
@@ -442,6 +465,7 @@ export async function startTurn(s, shown, expanded = null, files = null) {
             ...(Number.isInteger(mark) ? { hist: { mark, epoch: c.histEpoch || 0 } } : {}),
         });
         it.files = it.ev.files;
+        ev = it.ev;
     });
     s.scrollToEnd = true;   // what you sent, and the reply after it
     dropWelcome(s);
@@ -456,7 +480,8 @@ export async function startTurn(s, shown, expanded = null, files = null) {
         // the agent (or the user) may have left them, for a compaction to carry.
         await ensureScratchpad(s.chat);
         await refreshNotes(s.chat);
-        const images = await imagesOf(s, files);
+        const images = await imagesOf(s, files, ev);
+        if (ev?.files) inSession(s, () => touch(item));
         return s.agent.send((expanded ?? await expandText(s, shown)) + attachmentsNote(files, shownNames(images)), signal, images);
     });
 }

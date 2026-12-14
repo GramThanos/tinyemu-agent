@@ -10,7 +10,7 @@
 'use strict';
 
 import { attachmentName, ATTACHMENTS_DIR, fitSize, humanSize, IMAGE_MAX_BYTES, isImageFile, toBase64 } from '../../js/attachments.js';
-import { SCRATCHPADS_IN, scratchpadDir } from '../../js/GuestBridge.js';
+import { SCRATCHPADS, SCRATCHPADS_IN, scratchpadDir } from '../../js/GuestBridge.js';
 import { typeOf } from '../../js/preview.js';
 import { emit } from './store.js';
 import { chatById, mainChatOf } from './state.js';
@@ -60,6 +60,8 @@ export async function attach(s, list) {
         const name = attachmentName(file.name, taken);
         taken.add(name);
         const pending = { name, size: file.size, type: file.type || typeOf(name).replace(/^application\/octet-stream$/, ''), saving: true };
+        // An image shows as a thumbnail above the box, from the file itself while it is there.
+        if (isImageFile(pending)) pending.url = URL.createObjectURL(file);
         s.attachments.push(pending);
         emit('composer');
         try {
@@ -75,9 +77,16 @@ export async function attach(s, list) {
     }
 }
 
+/** An attachment's bytes, from its chat's folder (its `path` names the chat's), or null. */
+export function attachmentBytes(c, a) {
+    const own = a.path?.startsWith(`${SCRATCHPADS}/`) ? `${SCRATCHPADS_IN}${a.path.slice(SCRATCHPADS.length)}` : `${dirIn(c)}/${a.name}`;
+    return hostOf(c).volumeGetFile(WORKSPACE_VOLUME, own).catch(() => null);
+}
+
 /** Take an attachment off the next message, deleting its file. */
 export async function unattach(s, a) {
     s.attachments = (s.attachments || []).filter((x) => x !== a);
+    if (a.url) URL.revokeObjectURL(a.url);
     emit('composer');
     if (!a.saving) await hostOf(s.chat).volumeDelete(WORKSPACE_VOLUME, `${dirIn(s.chat)}/${a.name}`).catch(() => {});
 }
@@ -88,6 +97,7 @@ export function takeAttachments(s) {
     if (list.some((a) => a.saving)) return null;
     s.attachments = [];
     emit('composer');
+    for (const a of list) if (a.url) URL.revokeObjectURL(a.url);
     return list.map(({ name, path, size, type }) => ({ name, path, size, type }));
 }
 

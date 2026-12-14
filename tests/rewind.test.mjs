@@ -165,6 +165,11 @@ await test('images: which models take them, the setting, listings, sizes', () =>
     assert.deepEqual(['v', 't', 'u'].map((id) => modelTakesImages(or, id)), [true, false, false]);
     assert.equal(modelTakesImages({ ...or, modelSettings: { u: { images: true } } }, 'u'), true);
     assert.equal(modelTakesImages({ type: 'webllm', models: [{ id: 'w', vision: true }] }, 'w'), false);
+    // OpenAI's and Gemini's chat models take images unless listed otherwise; other servers don't say.
+    assert.equal(modelTakesImages({ type: 'openai', models: [{ id: 'g' }] }, 'g'), true);
+    assert.equal(modelTakesImages({ type: 'gemini', models: [{ id: 'g' }] }, 'g'), true);
+    assert.equal(modelTakesImages({ type: 'groq', models: [{ id: 'g' }] }, 'g'), false);
+    assert.equal(modelTakesImages({ type: 'openai', models: [{ id: 'g' }], modelSettings: { g: { images: false } } }, 'g'), false);
     assert.deepEqual(modelSettingsShape({ images: 'on' }), { images: true });
     assert.deepEqual(modelSettingsShape({ images: 'off' }), { images: false });
     assert.equal(modelSettingsShape({ images: '' }), null);

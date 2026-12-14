@@ -35,7 +35,8 @@ function ModelSettings({ p, m, kind, onClose }) {
     const [v, setV] = useState({ label: own.label ?? '', contextWindow: own.contextWindow ?? '', maxOutput: own.maxOutput ?? '',
         temperature: own.temperature ?? '', images: own.images === true ? 'on' : own.images === false ? 'off' : '', extraBody: extraText(own.extraBody) });
     // What the listing says about images, for the "as listed" choice.
-    const listed = kind === 'claude' ? true : typeof m.vision === 'boolean' ? m.vision : null;
+    const listed = modelTakesImages({ ...p, modelSettings: {} }, m.id);
+    const known = kind === 'claude' || typeof m.vision === 'boolean';
     const [note, setNote] = useState('');
     const extraBad = kind === 'webllm' ? '' : extraError(v.extraBody);
     const bad = Object.entries(MODEL_LIMITS).filter(([k, [min, max]]) => {
@@ -74,7 +75,7 @@ function ModelSettings({ p, m, kind, onClose }) {
                 <label>
                     <span>Images</span>
                     <select value={v.images} onChange={(e) => { setV({ ...v, images: e.target.value }); setNote(''); }}>
-                        <option value="">{`As listed: ${listed === true ? 'takes images' : listed === false ? 'text only' : 'unknown, so text only'}`}</option>
+                        <option value="">{`${known ? 'As listed' : 'Default'}: ${listed ? 'takes images' : 'text only'}`}</option>
                         <option value="on">Takes images</option>
                         <option value="off">Text only</option>
                     </select>

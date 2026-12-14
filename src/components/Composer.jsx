@@ -16,7 +16,7 @@ import { machineChoices, plainLabel, STATUS_WORDS } from '../app/machines.js';
 import { connections, pickLabel, pickName, pickOf, sameModel, TEST_PROVIDER } from '../app/models.js';
 import { envKeyOf, envOf, pool, projectOf, rt, skills } from '../app/world.js';
 import { ses } from '../app/sessions.js';
-import { sendPrompt, setChatEnv, setChatMode, setChatModel } from '../app/agents.js';
+import { imagesBlocked, sendPrompt, setChatEnv, setChatMode, setChatModel } from '../app/agents.js';
 import { modeOf, pickableModes } from '../app/modes.js';
 import { openMenu, openSettings } from '../app/dialogs.js';
 import { showPanel } from '../app/layout.js';
@@ -24,7 +24,7 @@ import AskForm from './AskForm.jsx';
 import Todos from './Todos.jsx';
 import Icon from './Icon.jsx';
 import { attach, unattach } from '../app/attachments.js';
-import { humanSize } from '../../js/attachments.js';
+import Attachment from './Attachment.jsx';
 
 const PROMPT_HINT = 'Ask the agent to do something. Enter sends, Shift+Enter adds a line, @ picks a skill.';
 const MENTION_MAX = 8;
@@ -259,6 +259,8 @@ export default function Composer() {
         if (e.key === 'Escape' && s.running) { e.preventDefault(); s.running.abort(); }
     };
 
+    // Whether attached images will reach the model (a mark on each image's chip).
+    const blocked = s.attachments?.length ? imagesBlocked(s) : null;
     // During a turn, a typed message goes to the agent at its next step.
     const appending = !!s.running?.turn && !asking && (!!s.draft.trim() || !!s.attachments?.length);
     const sendTitle = appending ? 'Give the agent this message at its next step, without stopping it'
@@ -284,10 +286,7 @@ export default function Composer() {
                 {!!s.attachments?.length && (
                     <div className="attachments" aria-label="Attached to your next message">
                         {s.attachments.map((a) => (
-                            <span key={a.name} className={`attachment${a.saving ? ' saving' : ''}`} title={a.path || 'saving…'}>
-                                <Icon name="attach" size={12} />{a.name}<span className="meta">{a.saving ? 'saving…' : humanSize(a.size)}</span>
-                                <button type="button" aria-label={`Remove ${a.name}`} title="Remove it (its file is deleted)" onClick={() => unattach(s, a)}><Icon name="close" size={12} /></button>
-                            </span>
+                            <Attachment key={a.name} c={c} a={a} seen={blocked ? false : s.agent ? true : null} why={blocked || ''} onRemove={() => unattach(s, a)} />
                         ))}
                     </div>
                 )}

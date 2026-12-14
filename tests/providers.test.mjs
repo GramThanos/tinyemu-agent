@@ -195,7 +195,7 @@ await test("a model's own settings: kept in range, over the listing, through lis
     const p = providerShape({ type: 'openai', apiKey: 'k', models: [{ id: 'g', label: 'G (g)', contextWindow: 128000 }], enabled: ['g'],
         modelSettings: { g: { contextWindow: 64000, maxOutput: 4096, temperature: 0.5, label: 'Mine' }, bad: { x: 1 } } });
     assert.deepEqual(Object.keys(p.modelSettings), ['g']);
-    assert.deepEqual(modelTuning(p, 'g'), { contextWindow: 64000, maxOutput: 4096, temperature: 0.5, windowSet: true, tokenField: 'max_completion_tokens', extraBody: null, images: false });
+    assert.deepEqual(modelTuning(p, 'g'), { contextWindow: 64000, maxOutput: 4096, temperature: 0.5, windowSet: true, tokenField: 'max_completion_tokens', extraBody: null, images: true });
     assert.deepEqual(modelTuning(providerShape({ type: 'groq', models: [{ id: 'x', contextWindow: 8000 }] }), 'x'),
         { contextWindow: 8000, maxOutput: null, temperature: null, windowSet: false, tokenField: 'max_tokens', extraBody: null, images: false });
     assert.deepEqual(offeredModels([p]).map((m) => [m.label, m.contextWindow]), [['Mine', 64000]]);
